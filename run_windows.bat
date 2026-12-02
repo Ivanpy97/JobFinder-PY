@@ -19,6 +19,7 @@ if errorlevel 1 (
 set "HOST=127.0.0.1"
 set "PORT=8501"
 set "JOBFINDER_OPEN_BROWSER=1"
+set "JOBFINDER_MANAGE_OLLAMA=1"
 
 if not exist ".venv\Scripts\python.exe" (
   echo Creando el entorno local de Python...
@@ -38,6 +39,14 @@ if not exist ".env" (
     pause
     exit /b 1
   )
+)
+
+echo.
+echo Comprobando la IA local (Ollama)...
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup_ollama.ps1"
+if errorlevel 1 (
+  echo.
+  echo JobFinder continuara sin IA si Ollama o el modelo no pudieron prepararse.
 )
 
 REM Compatibilidad con configuraciones creadas con versiones anteriores.

@@ -1,6 +1,6 @@
 # JobFinder PY
 
-**Versión actual: 0.10.0**
+**Versión actual: 0.11.0**
 
 Aplicación local para buscar empleos, guardar postulaciones y analizar CV. La primera ejecución prepara automáticamente el entorno de Python, instala las dependencias y abre JobFinder en el navegador.
 
@@ -15,7 +15,7 @@ Mantén abierta la ventana de JobFinder mientras lo uses. Presiona **Ctrl+C** pa
 
 ## Configuración opcional
 
-Solo se distribuye un archivo `.bat`: `run_windows.bat`. La configuración local se guarda en `.env`, que se crea automáticamente a partir de `.env.example` y no se sube a Git.
+Inicia la aplicación con `run_windows.bat`; el asistente `setup_ollama.ps1` prepara la IA local automáticamente. La configuración local se guarda en `.env`, creado a partir de `.env.example` y excluido de Git.
 
 JobFinder funciona sin completar esos valores. Puedes editar `.env` para activar:
 
@@ -27,7 +27,9 @@ Reinicia JobFinder después de cambiar `.env`. Los archivos de configuración `.
 
 ### IA local con Ollama
 
-Si Ollama ya está instalado, JobFinder intenta iniciarlo automáticamente. El instalador y el modelo no vienen incluidos: el modelo puede ocupar varios GB. Para habilitarlo, instala Ollama y ejecuta una vez `ollama pull llama3.1:8b`. Sin Ollama, la app funciona sin análisis de IA.
+Al iniciar `run_windows.bat`, JobFinder comprueba Ollama. Si falta, descarga y valida el instalador oficial y lo instala para el usuario actual; después descarga el modelo `llama3.1:8b` si todavía no está disponible. La primera preparación necesita Internet y varios GB de espacio. En los siguientes inicios solo verifica el modelo.
+
+Ollama se ejecuta durante la sesión de JobFinder y se cierra al cerrar la ventana del BAT. El inicio automático de Ollama con Windows se desactiva. Una vez descargado, el modelo puede analizar CV sin conexión a Internet. Si la descarga no está disponible, JobFinder sigue funcionando con el detector local del CV.
 
 ## Datos privados
 

@@ -64,6 +64,7 @@ ai_rank_pending = {}
 listing_validation_required = True
 _ollama_boot_lock = Lock()
 _ollama_boot_attempted = False
+_ollama_service_process = None
 
 def login_required(fn):
     @functools.wraps(fn)
@@ -880,8 +881,10 @@ def local_ollama_model():
     return _select_ollama_model(_ollama_models())
 
 def ensure_local_ollama_service():
-    """Start the local Ollama service at app startup when installed but stopped."""
-    global _ollama_boot_attempted
+    """Start a managed Ollama service only for a BAT-launched session."""
+    global _ollama_boot_attempted, _ollama_service_process
+    if os.environ.get("JOBFINDER_MANAGE_OLLAMA") != "1":
+        return None
     models = _ollama_models()
     if models is not None:
         return _select_ollama_model(models)
@@ -906,9 +909,11 @@ def ensure_local_ollama_service():
             app.logger.info("Ollama no está instalado; se mantiene disponible el modo sin IA.")
             return None
         try:
-            subprocess.Popen([executable, "serve"], stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            # Keep it attached to the BAT console so closing that console also
+            # ends Ollama, even if Python is forcibly closed with the window.
+            _ollama_service_process = subprocess.Popen(
+                [executable, "serve"], stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception:
             app.logger.exception("No se pudo iniciar automáticamente el servicio local de Ollama")
             return None
@@ -926,12 +931,31 @@ def ensure_local_ollama_service():
         app.logger.warning("Ollama está instalado, pero no respondió después del inicio automático.")
         return None
 
+def stop_local_ollama_service():
+    """Stop only the Ollama process started for this JobFinder session."""
+    global _ollama_service_process
+    process = _ollama_service_process
+    _ollama_service_process = None
+    if process is None or process.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, check=False)
+    else:
+        process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=3)
+
 def enhance_cv_profile_with_ai(text, profile):
     """Use the configured model to derive CV-specific roles, related roles and skills."""
     api_key = os.environ.get("OPENAI_API_KEY", "").strip()
     local_model = local_ollama_model()
     if not local_model and not api_key:
-        return profile, "No se encontró un modelo de IA. JobFinder comprueba e inicia Ollama si está instalado; para agregar el modelo, instala Ollama y ejecuta: ollama pull llama3.1:8b."
+        return profile, "No se encontró un modelo de IA. Inicia JobFinder con run_windows.bat con conexión a Internet para preparar Ollama y su modelo local."
     cv_text = split_cv_layout_columns(text)[:18000]
     # Omit obvious direct contact details before transmitting the CV text.
     cv_text = re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "[correo omitido]", cv_text)
@@ -2221,7 +2245,7 @@ def dashboard():
             elif not has_search_profile:
                 ai_match_notice = "Cargá tu CV o completá tus preferencias para encontrar vacantes acordes a tu perfil."
             else:
-                ai_match_notice = "No hay un proveedor de IA disponible; se muestran coincidencias por perfil mientras se conecta Ollama o se configura la API."
+                ai_match_notice = "No hay un proveedor de IA disponible; se muestran coincidencias por perfil. Inicia JobFinder con run_windows.bat y conexión a Internet para preparar Ollama."
         if sort_by == "recent":
             vacancies = sorted(enriched, key=lambda item: (item.get("published_date") or "", item.get("discovered_at") or "", item.get("id") or 0), reverse=True)
         else:
@@ -3213,4 +3237,7 @@ if __name__ == "__main__":
             webbrowser.open(f"http://127.0.0.1:{port}/")
 
         Thread(target=open_browser, daemon=True).start()
-    app.run(host=host, port=port, debug=False)
+    try:
+        app.run(host=host, port=port, debug=False)
+    finally:
+        stop_local_ollama_service()

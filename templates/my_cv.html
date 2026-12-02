@@ -7,7 +7,7 @@
       <div class="ai-integration-icon"><i class="bi bi-stars"></i></div>
       <div class="ai-integration-copy"><strong>Asistente IA para tu búsqueda</strong>
         {% if ai_configured %}<span class="ai-state">{{ai_provider}} · automático</span><p>Al subir el CV, la IA propone cargos, habilidades y sectores. Se prioriza Llama local; si solo está configurado OpenAI, se omiten correo, teléfono y LinkedIn y puede haber cargos de API.</p>
-        {% else %}<span class="ai-state">IA sin conexión</span><p>El análisis inteligente se activa automáticamente al iniciar Ollama con un modelo Llama o configurar una clave de IA. Mientras no haya conexión, se ejecuta el detector local del CV.</p>{% endif %}
+        {% else %}<span class="ai-state">IA sin conexión</span><p>Inicia JobFinder con run_windows.bat y conexión a Internet para preparar Ollama y el modelo local. Mientras tanto, se ejecuta el detector local del CV.</p>{% endif %}
       </div>
     </div>
     <button class="btn btn-action-ai"><i class="bi bi-upload"></i> Subir y analizar CV</button>
