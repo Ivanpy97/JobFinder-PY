@@ -1,0 +1,21 @@
+{% extends "base.html" %}{% block content %}
+<main class="auth-card panel {% if mode=='register' %}is-register{% endif %}">
+  <div class="auth-logo" aria-label="JobFinder PY"><img class="jobfinder-logo-light" src="{{url_for('static',filename='jobfinder-logo-light.png')}}" alt="JobFinder PY, menos vueltas, más oportunidades"><img class="jobfinder-logo-dark" src="{{url_for('static',filename='jobfinder-logo-dark.png')}}" alt=""></div>
+  <h1>{% if mode=='register' %}Creá tu cuenta{% else %}Ingresá a JobFinder{% endif %}</h1>
+  <p class="muted auth-intro">{% if mode=='register' %}Prepará tu perfil y encontrá oportunidades acordes a tu experiencia.{% else %}Tus preferencias y postulaciones quedan guardadas en tu cuenta.{% endif %}</p>
+  <form method="post" class="auth-form">
+    {% if mode=='register' %}
+    <div class="field"><label for="auth-username">Nombre o usuario</label><input id="auth-username" name="username" autocomplete="username" required minlength="3" placeholder="Tu nombre de usuario"></div>
+    <div class="field"><label for="auth-email">Correo electrónico</label><input id="auth-email" name="email" type="email" autocomplete="email" required placeholder="nombre@correo.com"></div>
+    {% else %}
+    <div class="field"><label for="auth-login">Usuario o correo</label><input id="auth-login" name="login" autocomplete="username" required placeholder="Ingresá tu usuario o correo"></div>
+    {% endif %}
+    <div class="field"><label for="auth-password">Contraseña</label><input id="auth-password" name="password" type="password" autocomplete="{% if mode=='register' %}new-password{% else %}current-password{% endif %}" required minlength="8" placeholder="Mínimo 8 caracteres"></div>
+    <button class="btn btn-auth-primary" type="submit"><span>{% if mode=='register' %}Crear mi cuenta{% else %}Ingresar{% endif %}</span><i class="bi bi-arrow-right"></i></button>
+  </form>
+  <div class="auth-links">
+    {% if mode=='login' %}<a class="auth-forgot" href="{{url_for('forgot_password')}}">¿Olvidaste tu contraseña?</a>{% endif %}
+    <p>{% if mode=='register' %}¿Ya tenés cuenta? <a href="{{url_for('login')}}">Ingresar</a>{% else %}¿Primera vez? <a href="{{url_for('register')}}">Crear cuenta</a>{% endif %}</p>
+  </div>
+</main>
+{% endblock %}

@@ -1,0 +1,73 @@
+{% extends "base.html" %}{% block content %}
+<div class="hero"><div><h1>CV y test ATS</h1><div class="muted">Subí un CV para revisar lo que puede leer un sistema de seguimiento y recibir propuestas de mejora.</div></div></div>
+<div class="panel">
+  <form method="post" enctype="multipart/form-data" id="cvImportForm">
+    <div class="field"><label for="cvFileInput">Subir y analizar CV</label><input class="cv-file-input" id="cvFileInput" type="file" name="cv_file" accept=".pdf,.docx,.txt" required><small>PDF con texto seleccionable, Word DOCX o TXT. Máximo 5 MB. El análisis ATS es orientativo y no garantiza cómo lo evaluará cada empresa.</small></div>
+    <div class="ai-integration-card {% if ai_configured %}is-ready{% else %}is-pending{% endif %}">
+      <div class="ai-integration-icon"><i class="bi bi-stars"></i></div>
+      <div class="ai-integration-copy"><strong>Asistente IA para tu búsqueda</strong>
+        {% if ai_configured %}<span class="ai-state">{{ai_provider}} · automático</span><p>Al subir el CV, la IA propone cargos, habilidades y sectores. Se prioriza Llama local; si solo está configurado OpenAI, se omiten correo, teléfono y LinkedIn y puede haber cargos de API.</p>
+        {% else %}<span class="ai-state">IA sin conexión</span><p>El análisis inteligente se activa automáticamente al iniciar Ollama con un modelo Llama o configurar una clave de IA. Mientras no haya conexión, se ejecuta el detector local del CV.</p>{% endif %}
+      </div>
+    </div>
+    <button class="btn btn-action-ai"><i class="bi bi-upload"></i> Subir y analizar CV</button>
+  </form>
+</div>
+<div class="modal fade cv-import-modal" id="cvImportModal" tabindex="-1" aria-labelledby="cvImportTitle" aria-hidden="true" data-bs-backdrop="static" data-bs-keyboard="false">
+  <div class="modal-dialog modal-dialog-centered"><div class="modal-content"><div class="modal-body">
+    <div class="d-flex justify-content-between align-items-start"><h2 id="cvImportTitle">IMPORTANDO TU CV</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Continuar en segundo plano"></button></div>
+    <p class="cv-import-copy">Leemos el archivo y detectamos cargos, habilidades y formación para actualizar tu búsqueda.</p>
+    <div class="d-flex justify-content-between align-items-center cv-import-status"><b id="cvImportStatus">Subiendo archivo...</b><span id="cvImportElapsed">0 s</span></div>
+    <div class="progress cv-import-progress"><div id="cvImportProgressBar" class="progress-bar" style="width:4%"></div></div>
+    <div class="cv-import-steps"><span data-import-step="upload"><i class="bi bi-circle"></i> Subiendo</span><span data-import-step="reading"><i class="bi bi-circle"></i> Leyendo documento</span><span data-import-step="analyzing"><i class="bi bi-circle"></i> Analizando contenido</span><span data-import-step="ready"><i class="bi bi-circle"></i> Actualizando perfil</span></div>
+    <div class="cv-import-footer"><span>El tiempo depende del tamaño y formato del archivo.</span><button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">Continuar en segundo plano</button></div>
+  </div></div></div>
+</div>
+{% if cv %}
+<div class="panel" style="margin-top:16px">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2"><div><h2 class="h5 mb-1">CV cargado</h2><div><b>{{cv.original_name}}</b> <span class="text-secondary small">· Analizado {{cv.uploaded_at}}</span></div></div>
+    <form method="post" action="{{url_for('run_cv_ats')}}"><button class="btn btn-action-ats"><i class="bi bi-clipboard2-check"></i> Hacer test ATS</button></form>
+  </div>
+</div>
+<div class="panel" style="margin-top:16px"><h2 class="h5">Datos detectados en este CV</h2>
+  <div class="row cv-detected-grid"><div class="col-md-3"><b>Cargos para buscar</b><p class="mt-2">{% for item in cv_profile.roles %}<span class="tag">{{item}}</span> {% else %}<span class="muted">No pude identificar el cargo objetivo.</span>{% endfor %}</p></div>
+  <div class="col-md-3"><b>Cargos detectados en experiencia</b><p class="mt-2">{% for item in cv_profile.experience_roles %}<span class="tag">{{item}}</span> {% else %}<span class="muted">No reconocí títulos de cargo en la sección de experiencia.</span>{% endfor %}</p></div>
+  <div class="col-md-3"><b>Habilidades detectadas</b><p class="mt-2">{% for item in cv_profile.skills %}<span class="tag">{{item}}</span> {% else %}<span class="muted">No se reconocieron habilidades del vocabulario disponible.</span>{% endfor %}</p></div>
+  <div class="col-md-3"><b>Formación detectada</b><p class="mt-2">{{cv_profile.education or 'No pude confirmar la carrera en el texto extraído.'}}</p></div></div>
+  <p class="small muted mb-0">Cada vez que cargás un CV nuevo, estos datos reemplazan los cargos, palabras clave y sectores de Preferencias. La ubicación y modalidad se conservan.</p>
+</div>
+<div class="panel" style="margin-top:16px"><div class="d-flex justify-content-between align-items-center gap-2 flex-wrap"><h2 class="h5 mb-0">Historial de escaneos ATS</h2>{% if history %}<form method="post" action="{{url_for('delete_cv_ats_history')}}" onsubmit="return confirm('¿Borrar todo el historial de tests ATS? Esta acción no se puede deshacer.')"><button class="btn btn-outline-danger btn-sm" type="submit"><i class="bi bi-trash"></i> Borrar historial</button></form>{% endif %}</div>
+  {% if history %}<div class="cv-detected-grid mt-3">{% for scan in history %}<a class="btn btn-outline-primary btn-sm" href="{{url_for('my_cv', scan=scan.id)}}">{{scan.original_name}} · {{scan.scanned_at}} · {{scan.score}}/100</a>{% endfor %}</div>
+  {% else %}<p class="muted mb-0">Todavía no hiciste un test ATS. Cada análisis se guardará acá para que puedas consultarlo después.</p>{% endif %}
+</div>
+{% if ats_report %}
+<div class="panel" style="margin-top:16px">
+  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2"><div><h2 class="h5 mb-0">Resultado del test ATS estricto</h2><div class="small muted">Evaluación estructural y de contenido · escala de 0 a 100</div>{% if ats_source_name %}<div class="small muted mt-1">CV analizado: <strong>{{ats_source_name}}</strong></div>{% endif %}</div><strong class="text-primary fs-5">{{ats_report.score}} / 100</strong></div>
+  <div class="progress my-3"><div class="progress-bar" role="progressbar" aria-valuenow="{{ats_report.score}}" aria-valuemin="0" aria-valuemax="100" style="width:{{ats_report.score}}%"></div></div>
+  {% if ats_report.source_grounded %}<p class="muted">Las referencias de abajo salen del archivo indicado. Si una sección o un dato no aparece en ese CV, el sistema lo señala en vez de inventarlo.</p>{% else %}<p class="alert alert-warning">Este resultado es de un escaneo anterior. No guardaba el texto original del CV, así que las muestras anteriores se ocultaron para no atribuirle datos incorrectos. Volvé a cargar ese archivo y hacé un nuevo test ATS.</p>{% endif %}
+  <div class="ats-checks">{% for check in ats_report.checks %}<article class="ats-check"><div class="d-flex justify-content-between gap-2"><b><i class="bi {% if check.passed %}bi-check-circle-fill text-success{% else %}bi-exclamation-circle-fill text-warning{% endif %}"></i> {{check.name}}</b><span class="tag">Peso {{check.points}} · {% if check.passed %}detectado{% else %}revisar{% endif %}</span></div>{% if check.passed %}<p class="mb-0 mt-2 text-success small">Cumple según el contenido detectado; no requiere cambios.</p>{% else %}<p class="mb-2 mt-2"><b>Qué modificar:</b> {{check.action}}</p><p class="small fw-bold mb-1">Evidencia de este CV</p><pre class="ats-example">{{check.example}}</pre>{% endif %}</article>{% endfor %}</div>
+</div>
+<div class="panel" style="margin-top:16px"><h2 class="h5">Texto detectado y propuesta por sección</h2><p class="muted">El texto actual se extrajo del archivo. Si está vacío o incompleto, revisá que el PDF permita seleccionar texto.</p>
+  {% for section in ats_report.sections %}<details class="ats-section"><summary>{{section.name}}</summary><div class="row mt-2"><div class="col-md-6"><h3 class="h6">Texto que tiene tu CV</h3><pre class="ats-example">{{section.current}}</pre></div><div class="col-md-6"><h3 class="h6">Guía basada en este archivo</h3><p>{{section.action}}</p><pre class="ats-example">{{section.example}}</pre></div></div></details>{% endfor %}
+  <details class="mt-3"><summary>Ver todo el texto extraído del CV analizado</summary>{% if ats_source_text %}<pre class="ats-example mt-2">{{ats_source_text}}</pre>{% else %}<p class="muted mt-2">Este escaneo anterior no conserva el texto extraído. El CV actual no se muestra acá para evitar confundirlo con el archivo del historial.</p>{% endif %}</details>
+</div>
+{% endif %}
+{% endif %}
+<script>
+(()=>{
+  const form=document.getElementById('cvImportForm'); if(!form)return;
+  form.addEventListener('submit',event=>{
+    event.preventDefault(); if(!form.reportValidity())return;
+    const modal=bootstrap.Modal.getOrCreateInstance(document.getElementById('cvImportModal')); modal.show();
+    const status=document.getElementById('cvImportStatus'), elapsed=document.getElementById('cvImportElapsed'), bar=document.getElementById('cvImportProgressBar');
+    const labels={upload:'Subiendo archivo...',reading:'Leyendo el documento...',analyzing:'Analizando el contenido...',ready:'Actualizando tus preferencias...'};
+    const widths={upload:12,reading:38,analyzing:66,ready:88}; let current='upload', seconds=0, uploadDone=false;
+    const setStage=name=>{current=name;status.textContent=labels[name];bar.style.width=widths[name]+'%';document.querySelectorAll('[data-import-step]').forEach(step=>{const index=['upload','reading','analyzing','ready'].indexOf(step.dataset.importStep), active=['upload','reading','analyzing','ready'].indexOf(name);step.classList.toggle('done',index<active);step.classList.toggle('current',index===active);step.querySelector('i').className=index<active?'bi bi-check-lg':index===active?'bi bi-arrow-repeat spin':'bi bi-circle'});};
+    setStage('upload'); const timer=setInterval(()=>{seconds++;elapsed.textContent=seconds+' s';if(uploadDone&&seconds>=2&&current==='reading')setStage('analyzing');if(uploadDone&&seconds>=4&&current==='analyzing')setStage('ready')},1000);
+    const xhr=new XMLHttpRequest(); xhr.open('POST',form.action||window.location.href); xhr.upload.onprogress=e=>{if(current==='upload'&&e.lengthComputable)bar.style.width=Math.max(8,Math.min(35,Math.round(e.loaded/e.total*35)))+'%'};xhr.upload.onload=()=>{uploadDone=true;setStage('reading')};
+    xhr.onload=()=>{clearInterval(timer);if(xhr.status>=200&&xhr.status<400){bar.style.width='100%';status.textContent='Listo';window.location.assign(xhr.responseURL||window.location.href)}else{status.textContent='No se pudo analizar el archivo';bar.classList.add('bg-danger')}};
+    xhr.onerror=()=>{clearInterval(timer);status.textContent='Error de conexión. Intentá subirlo nuevamente.'};xhr.send(new FormData(form));
+  });
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,132 @@
+{% extends "base.html" %}{% block content %}
+<section class="hero dashboard-hero">
+  <div><div class="eyebrow fw-bold small mb-2"><i class="bi bi-stars"></i> TU PRÓXIMA OPORTUNIDAD PUEDE ESTAR ACÁ</div><h1>Inicio</h1><div class="muted">Vacantes recientes elegidas según tu perfil y tus preferencias.</div></div>
+  <div class="dashboard-tools"><button class="btn btn-action-preferences" type="button" data-bs-toggle="modal" data-bs-target="#preferencesModal"><i class="bi bi-sliders"></i> Preferencias</button><form method="post" action="{{url_for('refresh_sources')}}" class="refresh-form {% if refresh_running %}is-running{% endif %}"><input type="hidden" name="view" value="{{view_mode}}"><button type="submit" class="btn btn-action-refresh {% if refresh_running %}is-running{% endif %}" id="refreshButton" data-running="{{'1' if refresh_running else '0'}}" aria-label="Actualizar vacantes" aria-live="polite"><svg class="refresh-button-icon" viewBox="0 0 40 40" role="img" aria-label="Buscando"><path opacity=".3" fill="#fff" d="M20.201 5.169c-8.254 0-14.946 6.692-14.946 14.946s6.692 14.946 14.946 14.946 14.946-6.691 14.946-14.946S28.455 5.169 20.201 5.169Zm0 26.58c-6.425 0-11.634-5.208-11.634-11.634 0-6.425 5.209-11.634 11.634-11.634 6.425 0 11.633 5.209 11.633 11.634 0 6.426-5.208 11.634-11.633 11.634Z"/><path fill="#fff" d="m26.013 10.047 1.654-2.866a14.9 14.9 0 0 0-7.466-2.012v3.312c1.997 0 3.89.566 5.812 1.566Z"><animateTransform attributeName="transform" type="rotate" from="0 20 20" to="360 20 20" dur=".5s" repeatCount="indefinite"/></path></svg><span class="refresh-button-label">{% if refresh_running %}Actualizando{% else %}Actualizar{% endif %}</span><svg class="refresh-button-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 16.2-4.2-4.2-1.4 1.4L9 19l12-12-1.4-1.4z"/></svg></button><span class="refresh-button-track" {% if not refresh_running %}hidden{% endif %}><span id="refreshButtonBar" style="width:{{refresh_progress.percent}}%"></span><b class="refresh-button-percent" id="refreshButtonPercent">{{refresh_progress.percent}}%</b></span></form></div>
+</section>
+<section class="dashboard-overview" aria-label="Resumen de postulaciones">
+  <article class="stat dark-stat"><small>Postulaciones activas</small><strong>{{stats.active_applications}}</strong><span>En seguimiento</span></article>
+  <article class="stat dark-stat"><small>En revisión</small><strong>{{stats.in_review}}</strong><span>Postuladas o con prueba</span></article>
+  <article class="stat dark-stat"><small>Entrevistas</small><strong>{{stats.interviews}}</strong><span>Próximas etapas</span></article>
+</section>
+<div class="dashboard-opportunity-toolbar">
+  <nav class="job-view-tabs" aria-label="Vistas de oportunidades">
+    <a class="{% if view_mode=='individual' %}active{% endif %}" href="{{url_for('dashboard')}}">Vacantes individuales <span class="tab-count">{{individual_count}}</span></a>
+    <a class="{% if view_mode=='aggregate' %}active{% endif %}" href="{{url_for('dashboard',view='aggregate')}}">Bolsa en conjunto <span class="tab-count">{{aggregate_count}}</span></a>
+    <a href="{{url_for('applications')}}">Mis postulaciones <span class="tab-count">{{tracked_applications_count}}</span></a>
+  </nav>
+  <div class="refresh-meta {% if refresh_running %}is-running{% endif %}" aria-label="Estado de actualización">
+    <span class="refresh-meta-date"><i class="bi bi-arrow-repeat refresh-meta-icon"></i><small id="refreshStatus" data-last-refresh="{{last_refresh or ''}}" data-running="{{'1' if refresh_running else '0'}}">{% if refresh_running %}Buscando…{% elif last_refresh %}Actualizado: {{last_refresh}}{% else %}Aún no actualizado{% endif %}</small></span>
+    <span class="new-vacancy-banner" role="status">{% if refresh_running %}<b>Buscando vacantes</b>{% elif last_refresh and latest_new_vacancies %}<b>+{{latest_new_vacancies}} nuevas</b>{% elif last_refresh %}<b>Sin nuevas</b>{% else %}<b>Paraguay</b>{% endif %}</span>
+    <span class="freshness-note">Paraguay · últimas 4 semanas</span>
+  </div>
+</div>
+<form class="filters" role="search"><input type="hidden" name="view" value="{{view_mode}}"><input name="q" value="{{q}}" placeholder="{% if view_mode=='aggregate' %}Buscar cargo o área en los portales{% else %}Cargo, empresa o habilidad{% endif %}">{% if view_mode=='individual' %}<input name="city" value="{{city}}" list="vacancy-cities" placeholder="Filtrar por ciudad (ej. Asunción)" aria-label="Ciudad"><datalist id="vacancy-cities">{% for city_name in city_options %}<option value="{{city_name}}">{% endfor %}</datalist><select name="sector"><option value="">Todos los sectores</option>{% for s in ['Datos y BI','Master Data','Comercial','Sistemas','Finanzas','Tecnología','Logística','Otros'] %}<option value="{{s}}" {% if sector==s %}selected{% endif %}>{{s}}</option>{% endfor %}</select><select name="modality" aria-label="Filtrar por modalidad"><option value="">Cualquier modalidad</option>{% for m in ['Remoto','Híbrido','Presencial'] %}<option value="{{m}}" {% if modality==m %}selected{% endif %}>{{m}}</option>{% endfor %}</select><select name="recency" aria-label="Antigüedad de la vacante"><option value="7days" {% if recency=='7days' %}selected{% endif %}>Últimos 7 días</option><option value="14days" {% if recency=='14days' %}selected{% endif %}>Últimos 14 días</option><option value="28days" {% if recency=='28days' %}selected{% endif %}>Últimas 4 semanas</option></select><select name="sort" aria-label="Ordenar vacantes"><option value="match" {% if sort_by!='recent' %}selected{% endif %}>Mejor coincidencia</option><option value="recent" {% if sort_by=='recent' %}selected{% endif %}>Más recientes</option></select><span class="ai-search-badge {% if not ai_search_available %}is-offline{% endif %}" role="status"><i class="bi bi-stars"></i>{% if ai_search_available %}IA automática{% else %}IA sin conexión{% endif %}</span>{% endif %}<button class="btn btn-action-search"><i class="bi bi-search"></i> Buscar</button></form>
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3"><div><h2 class="h5 fw-bold mb-1">{% if view_mode=='aggregate' %}Portales de búsqueda{% else %}Publicaciones individuales{% endif %}</h2><div class="small text-secondary">{% if view_mode=='aggregate' %}Cada enlace abre un portal con varias ofertas.{% else %}Cada tarjeta abre una oferta de una empresa.{% endif %}</div></div><span class="tag">{{vacancies|length}} resultados</span></div>
+{% if ai_match_notice %}<div class="ai-search-notice {% if ai_search_pending %}is-thinking{% endif %}" id="aiSearchNotice" data-pending="{{'1' if ai_search_pending else '0'}}" data-rank-key="{{ai_rank_key}}"><i class="bi bi-stars"></i> {{ai_match_notice}}</div>{% endif %}
+<div class="cards vacancy-grid">
+{% for v in vacancies %}
+<article class="vacancy {% if view_mode=='aggregate' %}aggregate-card{% endif %}">
+  <div class="vac-top"><div><h3>{{v.title}}</h3><b class="text-secondary">{{v.company or 'Empresa no informada'}}</b></div><span class="status">{% if view_mode=='aggregate' %}Portal de empleos{% else %}{{v.status}}{% endif %}</span></div>
+  {% if view_mode=='aggregate' %}<div class="aggregate-description"><i class="bi bi-collection"></i> Esta página del portal reúne varias ofertas de empleo. Los cargos, salarios y localidades dependen de cada anuncio publicado allí.</div>
+  {% else %}<div class="vacancy-facts"><div><small>LOCALIDAD</small><b><i class="bi bi-geo-alt"></i> {{v.location or 'No informada'}}</b></div><div><small>SALARIO</small><b>{{v.salary or 'No informado por la empresa'}}</b></div><div><small>MODALIDAD / EXPERIENCIA</small><b>{{v.modality or 'No informada'}} · {{v.seniority or 'Experiencia no informada'}}</b></div></div><div class="vacancy-summary"><b>Perfil que buscan</b><p>{{(v.description or 'La publicación no detalla los requisitos. Abrí el aviso original para ver el perfil solicitado.').strip()[:360]}}{% if v.description and v.description|length>360 %}…{% endif %}</p></div>{% if v.ai_score is defined %}<div class="ai-match-result"><span><i class="bi bi-stars"></i> Afinidad con Llama local</span><b>{{v.ai_score}}%</b><small>{{v.ai_reason}}</small></div>{% endif %}{% endif %}
+  <div class="tags">
+    {% if v.ai_score is defined %}<span class="tag ai-match-tag"><i class="bi bi-stars"></i> {{v.ai_score}}% afinidad IA</span>{% elif v.profile_score %}<span class="tag"><i class="bi bi-person-check text-primary"></i> {{v.profile_score}}% coincidencia con preferencias</span>{% endif %}
+    <span class="tag">{{v.sector or 'Sector no informado'}}</span>
+    {% if 'remoto' in (v.modality or '')|lower %}<span class="tag">Remoto</span>{% else %}<span class="tag">Mercado local</span>{% endif %}
+    {% if view_mode=='aggregate' %}<span class="tag">Bolsa de empleo</span>{% endif %}
+    {% if view_mode=='individual' %}<span class="tag">Publicada: {{v.published_date or 'No informada'}}</span>
+    {% if v.discovered_at %}<span class="tag">Detectada: {{v.discovered_at[:10]}}</span>{% endif %}
+    <span class="tag">Vence: {{v.expiry_date or 'No informada'}}</span>{% endif %}
+  </div>
+  <div class="actions">
+    {% if view_mode=='aggregate' %}{% if v.source_url or v.application_url %}<a class="btn" target="_blank" rel="noopener" href="{{v.source_url or v.application_url}}"><i class="bi bi-box-arrow-up-right"></i> Abrir bolsa de empleo</a>{% endif %}
+    {% else %}
+    <button class="btn small btn-action-details" type="button" data-bs-toggle="modal" data-bs-target="#vacancyModal{{v.id}}"><i class="bi bi-eye"></i> Ver detalles</button>
+    {% if v.source_url %}<a class="btn small btn-action-publication" target="_blank" rel="noopener" href="{{v.source_url}}"><i class="bi bi-box-arrow-up-right"></i> Publicación</a>{% endif %}
+    {% if v.application_url %}<a class="btn small btn-action-portal" target="_blank" rel="noopener" href="{{v.application_url}}"><i class="bi bi-building"></i> Portal</a>{% endif %}
+    {% if v.email or v.application_url or v.source_url %}<form method="post" action="{{url_for('apply_vacancy',vid=v.id)}}"><button class="btn small btn-action-apply">{% if v.email %}<i class="bi bi-envelope"></i> Preparar correo{% else %}<i class="bi bi-send"></i> Postularme{% endif %}</button></form>{% else %}<span class="tag">Postulación no informada</span>{% endif %}
+    {% endif %}
+  </div>
+  {% if view_mode=='individual' %}<div class="status-quick"><span class="small fw-bold text-secondary">Mi seguimiento:</span><form method="post" action="{{url_for('update_status',vid=v.id)}}" class="status-chips">{% for st in ['Para postular','Postulado','Entrevista','Prueba técnica','No me contactaron','No me interesa','Seleccionado','Rechazado','Cerrada','Vencida'] %}<button type="submit" name="status" value="{{st}}" class="status-chip {% if v.personal_status==st %}active{% endif %}" aria-pressed="{{'true' if v.personal_status==st else 'false'}}">{{st}}</button>{% endfor %}</form></div>{% endif %}
+</article>
+{% if view_mode=='individual' %}
+<div class="modal fade" id="vacancyModal{{v.id}}" tabindex="-1" aria-hidden="true"><div class="modal-dialog modal-dialog-centered modal-lg"><div class="modal-content">
+  <div class="modal-header"><div><div class="small text-primary fw-bold mb-1">{{v.sector or 'Oportunidad laboral'}}</div><h5 class="modal-title">{{v.title}}</h5><div class="text-secondary small">{{v.company or 'Empresa no informada'}}</div></div><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button></div>
+  <div class="modal-body"><div class="d-flex flex-wrap gap-2 mb-3"><span class="tag"><i class="bi bi-geo-alt"></i> {{v.location or 'Ubicación no informada'}}</span><span class="tag">{{v.modality or 'Modalidad no informada'}}</span><span class="tag">Experiencia: {{v.seniority or 'No informada'}}</span></div>
+    <h6 class="fw-bold">Descripción de la oportunidad</h6><p class="text-secondary">{{v.description or 'La publicación no incluye una descripción extraída. Consultá el aviso original para conocer los requisitos.'}}</p>
+    <div class="small text-secondary mt-3">Fuente: {{v.source_name or 'No informada'}} · Publicada: {{v.published_date or 'No informada'}} · Vencimiento: {{v.expiry_date or 'No informado'}}</div>
+  </div><div class="modal-footer"><button class="btn secondary" data-bs-dismiss="modal">Cerrar</button>{% if v.source_url %}<a class="btn" target="_blank" rel="noopener" href="{{v.source_url}}">Ver publicación <i class="bi bi-box-arrow-up-right"></i></a>{% endif %}</div>
+</div></div></div>
+{% endif %}
+{% else %}
+{% if not has_search_profile %}
+<div class="panel empty profile-needed"><div class="empty-icon"><i class="bi bi-person-lines-fill"></i></div><h3>Completá tu perfil para ver vacantes afines</h3><p class="muted">Todavía no mostramos publicaciones. Subí tu CV para que la IA detecte tus cargos y habilidades, o cargá tus preferencias manualmente.</p><div class="d-flex flex-wrap justify-content-center gap-2"><a class="btn btn-action-ai" href="{{url_for('my_cv')}}"><i class="bi bi-upload"></i> Subir y analizar CV</a><button class="btn btn-action-preferences" type="button" data-bs-toggle="modal" data-bs-target="#preferencesModal"><i class="bi bi-sliders"></i> Configurar preferencias</button></div></div>
+{% else %}
+<div class="panel empty"><div class="empty-icon"><i class="bi bi-search"></i></div><h3>{% if view_mode=='aggregate' %}Todavía no encontramos bolsas para esta búsqueda{% else %}No encontramos publicaciones que coincidan con los cargos de tu perfil{% endif %}</h3><p class="muted">{% if view_mode=='aggregate' %}Las bolsas se buscan según los cargos de tus preferencias. Usá el botón Actualizar de arriba para volver a consultar las fuentes.{% else %}Revisá los cargos y palabras clave de Preferencias, o actualizá las fuentes.{% endif %}</p></div>
+{% endif %}
+{% endfor %}
+</div>
+<section class="recent-applications panel"><div class="section-panel-heading"><h2>Postulaciones recientes</h2><a href="{{url_for('applications')}}">Ver todas <i class="bi bi-arrow-right"></i></a></div>{% if recent_applications %}<div class="recent-application-list">{% for application in recent_applications %}<div class="recent-application-row"><span class="application-icon"><i class="bi bi-briefcase"></i></span><span class="application-main"><b>{{application.title}}</b><small>{{application.company or 'Empresa no informada'}} · {{application.applied_at[:10]}}</small></span><span class="status-pill">{{application.status}}</span></div>{% endfor %}</div>{% else %}<div class="application-empty"><span><i class="bi bi-inbox"></i></span><b>Sin postulaciones todavía</b><p>Cuando te postules a una vacante, vas a poder seguir su estado acá.</p></div>{% endif %}</section>
+<div class="modal fade preferences-modal" id="preferencesModal" tabindex="-1" aria-labelledby="preferencesModalTitle" aria-hidden="true"><div class="modal-dialog modal-dialog-centered modal-xl"><div class="modal-content"><div class="modal-header"><div><h2 class="modal-title" id="preferencesModalTitle"><i class="bi bi-sliders"></i> Preferencias de búsqueda</h2><p class="muted mb-0">Ajustá los cargos, habilidades, ubicación y modalidades para tus oportunidades.</p></div><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button></div><div class="modal-body">{% include 'preferences_form.html' %}</div></div></div></div>
+<script>
+(()=>{
+  const status=document.getElementById('refreshStatus'); if(!status)return;
+  const refreshButton=document.getElementById('refreshButton');
+  const refreshIcon=refreshButton?.querySelector('.refresh-button-icon');
+  const refreshLabel=refreshButton?.querySelector('.refresh-button-label');
+  const refreshPercent=document.getElementById('refreshButtonPercent');
+  const refreshBar=document.getElementById('refreshButtonBar');
+  const refreshForm=refreshButton?.closest('.refresh-form');
+  const refreshTrack=refreshForm?.querySelector('.refresh-button-track');
+  const refreshCheck=refreshButton?.querySelector('.refresh-button-check');
+  const refreshMeta=document.querySelector('.refresh-meta');
+  let wasRunning=status.dataset.running==='1';
+  let reloadPending=false;
+  let lastSeen=status.dataset.lastRefresh||'';
+  const setRefreshState=(running,progress={})=>{
+    if(!refreshButton)return;
+    refreshButton.dataset.running=running?'1':'0';refreshButton.disabled=running;refreshButton.classList.toggle('is-running',running);refreshButton.classList.remove('is-complete');refreshForm?.classList.toggle('is-running',running);refreshForm?.classList.remove('is-complete');
+    refreshLabel.textContent=running?'Actualizando':'Actualizar';refreshMeta?.classList.toggle('is-running',running);
+    if(refreshCheck)refreshCheck.hidden=true;
+    refreshTrack.hidden=!running;refreshPercent.hidden=!running;
+    if(running){wasRunning=true;const value=Math.max(0,Math.min(100,Number(progress.percent)||0));refreshBar.style.width=value+'%';refreshPercent.textContent=value+'%';status.textContent=progress.message||'Buscando nuevas vacantes…'}
+  };
+  if(status.dataset.running==='1')refreshButton.disabled=true;
+  const poll=async()=>{
+    try{
+      const response=await fetch('{{url_for("refresh_status")}}',{credentials:'same-origin'});
+      const data=await response.json();
+      if(data.running){
+        setRefreshState(true,data.progress||{});return true;
+      }
+      if(data.last_refresh&&data.last_refresh!==lastSeen){
+        if(wasRunning&&!reloadPending){reloadPending=true;refreshButton.classList.add('is-complete');refreshButton.classList.remove('is-running');refreshForm?.classList.add('is-complete');refreshForm?.classList.remove('is-running');refreshButton.disabled=true;refreshLabel.textContent='Listo';refreshIcon.classList.remove('spin');refreshTrack.hidden=true;refreshPercent.hidden=true;if(refreshCheck)refreshCheck.hidden=false;setTimeout(()=>window.location.reload(),850)}else if(!reloadPending){window.location.reload()}
+        return false
+      }
+      setRefreshState(false);
+      lastSeen=data.last_refresh||lastSeen;
+      if(data.last_refresh)status.textContent='Última búsqueda: '+data.last_refresh;
+      return false;
+    }catch(_){return false}
+  };
+  setInterval(poll,2000);
+  setInterval(async()=>{
+    try{await fetch('{{url_for("refresh_auto")}}',{method:'POST',credentials:'same-origin'});await poll()}
+    catch(_){/* La actualización manual sigue disponible si la conexión falla. */}
+  },60*1000);
+  const aiNotice=document.getElementById('aiSearchNotice');
+  if(aiNotice?.dataset.pending==='1'&&aiNotice.dataset.rankKey){
+    const aiUrl='{{url_for("ai_ranking_status",rank_key="RANK_KEY")}}'.replace('RANK_KEY',encodeURIComponent(aiNotice.dataset.rankKey));
+    let attempts=0;const timer=setInterval(async()=>{attempts++;try{const response=await fetch(aiUrl,{credentials:'same-origin'});const data=await response.json();if(data.done){clearInterval(timer);window.location.reload()}}catch(_){clearInterval(timer)}if(attempts>=30)clearInterval(timer)},2000);
+  }
+})();
+</script>
+<script>
+// On the dashboard, browser Back signs out as requested, instead of revisiting
+// an authenticated screen. Authenticated responses are also marked no-store.
+(()=>{
+  history.pushState({jobfinderDashboard:true},'',location.href);
+  window.addEventListener('popstate',()=>window.location.replace('{{url_for("logout")}}'),{once:true});
+})();
+</script>
+{% endblock %}

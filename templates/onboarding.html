@@ -1,0 +1,33 @@
+{% extends "base.html" %}{% block content %}
+<div class="onboarding-wrap">
+  <section class="onboarding-welcome panel">
+    <span class="onboarding-icon"><i class="bi bi-briefcase"></i></span>
+    <div class="eyebrow">TU PERFIL EMPIEZA ACÁ</div>
+    <h1>Bienvenido a JobFinder PY</h1>
+    <p>JobFinder busca oportunidades laborales en Paraguay y las ordena según tu experiencia, tus habilidades y el tipo de puesto que querés encontrar.</p>
+    <div class="onboarding-steps"><span><b>1</b> Cargá tu CV</span><span><b>2</b> Revisá lo detectado</span><span><b>3</b> Encontrá vacantes afines</span></div>
+  </section>
+
+  <section class="panel onboarding-upload-card">
+    <div class="onboarding-section-title"><div><h2>Empezá con tu currículum</h2><p class="muted">La IA lo analiza al subirlo y completa automáticamente cargos, habilidades y sectores en tus preferencias.</p></div><span class="ai-search-badge"><i class="bi bi-stars"></i> Análisis automático</span></div>
+    <form method="post" enctype="multipart/form-data" class="onboarding-upload-form">
+      <input type="hidden" name="setup_mode" value="cv">
+      <div class="field"><label for="onboardingCvFile">Seleccioná tu CV</label><input class="cv-file-input" id="onboardingCvFile" type="file" name="cv_file" accept=".pdf,.docx,.txt" required><small>PDF con texto seleccionable, DOCX o TXT · Máximo 5 MB. El CV se usa para personalizar tu búsqueda y hacer el test ATS.</small></div>
+      <div class="onboarding-search-options"><h3>Preferencias para encontrar oportunidades</h3><div class="row align-items-start"><div class="field"><label for="onboardingLocation">Ubicación en Paraguay</label><input id="onboardingLocation" name="location" value="{{preferred_location}}" placeholder="Paraguay o ciudad, ej. Asunción"><small>Paraguay es el país de búsqueda. La ciudad indicada prioriza coincidencias locales.</small></div><div class="field modality-field"><label>Modalidades y jornadas</label><div class="modality-options">{% for option in ['Presencial','Híbrido','Remota','Medio tiempo','Temporal'] %}<label class="modality-option"><input type="checkbox" name="modality" value="{{option}}" {% if option in selected_modalities %}checked{% endif %}><span>{{option}}</span></label>{% endfor %}</div><small>Elegí una o varias. Si no seleccionás, se muestran todas las modalidades informadas.</small></div></div></div>
+      <button class="btn btn-action-ai" type="submit"><i class="bi bi-stars"></i> Subir CV y ver oportunidades</button>
+    </form>
+  </section>
+
+  <details class="panel onboarding-manual">
+    <summary>Prefiero configurar mi búsqueda manualmente</summary>
+    <form method="post" class="mt-3">
+      <input type="hidden" name="setup_mode" value="manual">
+      <div class="field"><label>¿Qué cargos buscás?</label><input name="job_titles" placeholder="Técnico en celulares, Soporte informático"></div>
+      <div class="field"><label>Palabras clave y herramientas</label><input name="keywords" placeholder="Reparación de celulares, CCTV, computadoras"></div>
+      <div class="field"><label>Áreas o sectores</label><input name="sectors" placeholder="Tecnología, soporte técnico"></div>
+      <div class="row align-items-start"><div class="field"><label>Ubicación</label><input name="location" value="Paraguay" placeholder="Paraguay, Asunción"></div><div class="field modality-field"><label>Modalidades y jornadas</label><div class="modality-options">{% for option in ['Presencial','Híbrido','Remota','Medio tiempo','Temporal'] %}<label class="modality-option"><input type="checkbox" name="modality" value="{{option}}" {% if option in selected_modalities %}checked{% endif %}><span>{{option}}</span></label>{% endfor %}</div><small>Podés elegir varias. Si no marcás ninguna, no se limita la búsqueda por modalidad.</small></div></div>
+      <button class="btn btn-action-save" type="submit"><i class="bi bi-check2"></i> Guardar y ver oportunidades</button>
+    </form>
+  </details>
+</div>
+{% endblock %}
