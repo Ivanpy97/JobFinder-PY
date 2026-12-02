@@ -2037,7 +2037,9 @@ def dashboard():
         # No excluir vacantes por las preferencias iniciales: el catálogo se comparte
         # y se ordena por compatibilidad individual para evitar paneles vacíos.
         sql += " ORDER BY CASE WHEN v.published_date IS NOT NULL AND v.published_date != '' THEN 0 ELSE 1 END, v.published_date DESC, v.discovered_at DESC, v.created_at DESC, v.id DESC"
-        all_rows = con.execute(sql, args).fetchall()
+        # Convert SQLite rows to dictionaries because downstream dashboard helpers
+        # use both mapping access (row["field"]) and dict helpers such as .get().
+        all_rows = [dict(row) for row in con.execute(sql, args).fetchall()]
         # El catálogo del panel se limita a oportunidades y portales vinculados a Paraguay.
         all_rows = [v for v in all_rows if is_paraguay_vacancy(
             v["title"], v["source_url"] or v["application_url"], v["description"], v["location"])]
