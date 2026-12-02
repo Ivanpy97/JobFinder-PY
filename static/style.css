@@ -165,6 +165,7 @@ html[data-theme="light"] .ai-search-badge{background:#f2effb;color:#51418f}html[
 .cv-file-input{display:block;width:100%;padding:5px 7px!important;border:1px solid var(--line)!important;border-radius:10px!important;background:var(--surface)!important;color:var(--muted)!important;font-size:12px!important}
 .cv-file-input::file-selector-button{margin:0 10px 0 0;padding:8px 12px;border:1px solid #d9dff0;border-radius:8px;background:#f0f2fb;color:#46577e;font:700 11px 'DM Sans',Inter,system-ui,sans-serif;cursor:pointer;transition:background .18s,border-color .18s,transform .18s}
 .cv-file-input::file-selector-button:hover{background:#e4e8f7;border-color:#bfc9e4;transform:translateY(-1px)}html[data-theme="dark"] .cv-file-input::file-selector-button{background:#272c38;border-color:#3d4554;color:#d8dff0}html[data-theme="dark"] .cv-file-input::file-selector-button:hover{background:#32394a}
+.cv-file-status{display:block;margin-top:5px;color:var(--muted)}.cv-file-status.is-selected{color:var(--success,#198754);font-weight:700}
 .ai-profile-form{flex:0 1 320px;min-width:min(100%,280px)}.ai-integration-compact{padding:10px 12px}.ai-integration-compact .ai-integration-copy p{font-size:10px;line-height:1.35}.ai-integration-compact .btn{padding:7px 10px!important;font-size:10px;white-space:nowrap}.ai-integration-compact .ai-state{font-size:9px;padding:3px 7px}
 .ai-search-notice.is-thinking{display:flex;align-items:center;gap:8px}.ai-search-notice.is-thinking>i{animation:ai-orbit 1.2s ease-in-out infinite;font-size:14px}
 

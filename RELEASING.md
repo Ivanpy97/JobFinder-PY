@@ -5,15 +5,15 @@
 
    ```bash
    git add .
-   git commit -m "Release v0.11.2"
+   git commit -m "Release v0.11.3"
    git push
    ```
 
 3. Crea una etiqueta con el mismo número y súbela:
 
    ```bash
-   git tag v0.11.2
-   git push origin v0.11.2
+   git tag v0.11.3
+   git push origin v0.11.3
    ```
 
 4. En GitHub abre **Releases → Draft a new release**, selecciona la etiqueta y

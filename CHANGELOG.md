@@ -17,6 +17,12 @@ El proyecto usa versiones semánticas:
 - El inicio espera únicamente a que termine el instalador, aunque Ollama abra su aplicación gráfica.
 - La aplicación de Ollama se mantiene oculta durante la instalación inicial; JobFinder inicia el servicio cuando está listo.
 
+## 0.11.3 — carga de CV más clara y resistente
+
+- Se muestra un aviso cuando todavía no se seleccionó un archivo y el nombre del CV elegido.
+- El formulario de carga también funciona si Bootstrap no está disponible; antes podía cancelar el envío sin mandar el archivo.
+- Los errores de tamaño y conexión ahora se explican dentro del progreso de carga.
+
 ## 0.11.0 — preparación automática de IA local
 
 - El inicio de Windows comprueba e instala Ollama si hace falta y descarga el modelo configurado si aún no está disponible.
