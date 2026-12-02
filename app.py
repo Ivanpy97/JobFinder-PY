@@ -602,40 +602,49 @@ def init_db():
 @app.route("/register", methods=["GET", "POST"])
 def register():
     if request.method == "POST":
-        username=request.form.get("username","").strip()
-        email=request.form.get("email","").strip().lower()
-        password=request.form.get("password","")
-        if len(username)<3 or len(password)<8 or "@" not in email:
-            flash("Ingresá usuario, correo válido y contraseña de al menos 8 caracteres.")
+        username = re.sub(r"\s+", " ", request.form.get("username", "")).strip()
+        if len(username) < 2 or len(username) > 40:
+            flash("Ingresá un nombre de perfil de entre 2 y 40 caracteres.")
             return render_template("auth.html", mode="register")
-        salt,digest=hash_password(password)
         try:
             with db() as con:
+                if con.execute("SELECT id FROM users WHERE lower(username)=lower(?)", (username,)).fetchone():
+                    flash("Ya existe un perfil con ese nombre. Elegí otro.")
+                    return render_template("auth.html", mode="register")
+                # Keep the existing schema compatible while creating local-only,
+                # passwordless profiles with private placeholder credentials.
+                email = f"local-{uuid.uuid4().hex}@jobfinder.invalid"
+                salt, digest = hash_password(secrets.token_urlsafe(48))
                 cur=con.execute("INSERT INTO users(username,email,password_salt,password_hash) VALUES(?,?,?,?)",
                                 (username,email,salt,digest))
                 con.execute("INSERT INTO user_preferences(user_id,job_titles,keywords,sectors,location,modality,remote_allowed) VALUES(?,?,?,?,?,?,?)",
                             (cur.lastrowid,"","","","","",0))
-            session["user_id"]=cur.lastrowid
-            session["username"]=username
+            session.clear()
+            session["user_id"] = cur.lastrowid
+            session["username"] = username
             return redirect(url_for("onboarding"))
         except sqlite3.IntegrityError:
-            flash("Ese usuario o correo ya está registrado.")
+            flash("No se pudo crear ese perfil. Probá con otro nombre.")
     return render_template("auth.html", mode="register")
 
 @app.route("/login", methods=["GET","POST"])
 def login():
-    if request.method=="POST":
-        login_value=request.form.get("login","").strip().lower()
-        password=request.form.get("password","")
+    if request.method == "POST":
+        try:
+            profile_id = int(request.form.get("profile_id", ""))
+        except (TypeError, ValueError):
+            profile_id = 0
         with db() as con:
-            user=con.execute("SELECT * FROM users WHERE lower(username)=? OR lower(email)=?",(login_value,login_value)).fetchone()
+            user = con.execute("SELECT id,username FROM users WHERE id=?", (profile_id,)).fetchone()
         if user:
-            _,digest=hash_password(password,user["password_salt"])
-            if secrets.compare_digest(digest,user["password_hash"]):
-                session["user_id"]=user["id"]; session["username"]=user["username"]
-                return redirect(url_for("dashboard"))
-        flash("Usuario/correo o contraseña incorrectos.")
-    return render_template("auth.html", mode="login")
+            session.clear()
+            session["user_id"] = user["id"]
+            session["username"] = user["username"]
+            return redirect(url_for("dashboard"))
+        flash("Elegí un perfil disponible o crea uno nuevo.")
+    with db() as con:
+        users = con.execute("SELECT id,username FROM users ORDER BY lower(username),id").fetchall()
+    return render_template("auth.html", mode="login", users=users)
 
 @app.route("/logout")
 def logout():

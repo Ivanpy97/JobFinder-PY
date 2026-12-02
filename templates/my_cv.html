@@ -2,7 +2,7 @@
 <div class="hero"><div><h1>CV y test ATS</h1><div class="muted">Subí un CV para revisar lo que puede leer un sistema de seguimiento y recibir propuestas de mejora.</div></div></div>
 <div class="panel">
   <form method="post" enctype="multipart/form-data" id="cvImportForm">
-    <div class="field"><label for="cvFileInput">Subir y analizar CV</label><input class="cv-file-input" id="cvFileInput" type="file" name="cv_file" accept=".pdf,.docx,.txt" aria-describedby="cvFileHelp cvFileStatus" required><small id="cvFileHelp">PDF con texto seleccionable, Word DOCX o TXT. Máximo 5 MB. El análisis ATS es orientativo y no garantiza cómo lo evaluará cada empresa.</small><small id="cvFileStatus" class="cv-file-status" role="status" aria-live="polite">Selecciona un archivo para iniciar el análisis.</small></div>
+    <div class="field"><label for="cvFileInput">Subir y analizar CV</label><input class="cv-file-input" id="cvFileInput" type="file" name="cv_file" accept=".pdf,.docx,.txt" aria-describedby="cvFileHelp cvFileStatus" required><small id="cvFileHelp">PDF con texto seleccionable, Word DOCX o TXT. Máximo 5 MB. El análisis ATS es orientativo y no garantiza cómo lo evaluará cada empresa.</small><small id="cvFileStatus" class="cv-file-status" role="status" aria-live="polite">Pulsa “Subir y analizar CV” para elegir el archivo.</small></div>
     <div class="ai-integration-card {% if ai_configured %}is-ready{% else %}is-pending{% endif %}">
       <div class="ai-integration-icon"><i class="bi bi-stars"></i></div>
       <div class="ai-integration-copy"><strong>Asistente IA para tu búsqueda</strong>
@@ -29,13 +29,14 @@
     <form method="post" action="{{url_for('run_cv_ats')}}"><button class="btn btn-action-ats"><i class="bi bi-clipboard2-check"></i> Hacer test ATS</button></form>
   </div>
 </div>
-<div class="panel" style="margin-top:16px"><h2 class="h5">Datos detectados en este CV</h2>
+  <div class="panel" style="margin-top:16px"><h2 class="h5">Datos detectados en este CV</h2>
   <div class="row cv-detected-grid"><div class="col-md-3"><b>Cargos para buscar</b><p class="mt-2">{% for item in cv_profile.roles %}<span class="tag">{{item}}</span> {% else %}<span class="muted">No pude identificar el cargo objetivo.</span>{% endfor %}</p></div>
   <div class="col-md-3"><b>Cargos detectados en experiencia</b><p class="mt-2">{% for item in cv_profile.experience_roles %}<span class="tag">{{item}}</span> {% else %}<span class="muted">No reconocí títulos de cargo en la sección de experiencia.</span>{% endfor %}</p></div>
   <div class="col-md-3"><b>Habilidades detectadas</b><p class="mt-2">{% for item in cv_profile.skills %}<span class="tag">{{item}}</span> {% else %}<span class="muted">No se reconocieron habilidades del vocabulario disponible.</span>{% endfor %}</p></div>
   <div class="col-md-3"><b>Formación detectada</b><p class="mt-2">{{cv_profile.education or 'No pude confirmar la carrera en el texto extraído.'}}</p></div></div>
   <p class="small muted mb-0">Cada vez que cargás un CV nuevo, estos datos reemplazan los cargos, palabras clave y sectores de Preferencias. La ubicación y modalidad se conservan.</p>
 </div>
+<div class="panel" style="margin-top:16px"><h2 class="h5">Texto extraído del CV</h2>{% if cv_display_text %}<pre class="ats-example cv-text-preview">{{cv_display_text[:6000]}}</pre>{% if cv_display_text|length > 6000 %}<p class="small muted mb-0">Vista previa: primeros 6.000 caracteres del texto extraído.</p>{% endif %}{% else %}<p class="muted mb-0">No se encontró texto en el archivo. Si es un PDF escaneado como imagen, probá con un PDF que permita seleccionar el texto.</p>{% endif %}</div>
 <div class="panel" style="margin-top:16px"><div class="d-flex justify-content-between align-items-center gap-2 flex-wrap"><h2 class="h5 mb-0">Historial de escaneos ATS</h2>{% if history %}<form method="post" action="{{url_for('delete_cv_ats_history')}}" onsubmit="return confirm('¿Borrar todo el historial de tests ATS? Esta acción no se puede deshacer.')"><button class="btn btn-outline-danger btn-sm" type="submit"><i class="bi bi-trash"></i> Borrar historial</button></form>{% endif %}</div>
   {% if history %}<div class="cv-detected-grid mt-3">{% for scan in history %}<a class="btn btn-outline-primary btn-sm" href="{{url_for('my_cv', scan=scan.id)}}">{{scan.original_name}} · {{scan.scanned_at}} · {{scan.score}}/100</a>{% endfor %}</div>
   {% else %}<p class="muted mb-0">Todavía no hiciste un test ATS. Cada análisis se guardará acá para que puedas consultarlo después.</p>{% endif %}
@@ -57,7 +58,9 @@
 (()=>{
   const form=document.getElementById('cvImportForm'); if(!form)return;
   const fileInput=document.getElementById('cvFileInput'), fileStatus=document.getElementById('cvFileStatus');
-  fileInput?.addEventListener('change',()=>{const file=fileInput.files?.[0];fileStatus.textContent=file?`Archivo seleccionado: ${file.name}`:'Selecciona un archivo para iniciar el análisis.';fileStatus.classList.toggle('is-selected',!!file)});
+  const uploadButton=form.querySelector('button[type="submit"]'); let chooseThenUpload=false;
+  fileInput?.addEventListener('change',()=>{const file=fileInput.files?.[0];fileStatus.textContent=file?`Archivo seleccionado: ${file.name}`:'Pulsa “Subir y analizar CV” para elegir el archivo.';fileStatus.classList.toggle('is-selected',!!file);if(file&&chooseThenUpload){chooseThenUpload=false;form.requestSubmit(uploadButton)}});
+  uploadButton?.addEventListener('click',event=>{if(!fileInput?.files?.length){event.preventDefault();chooseThenUpload=true;fileStatus.textContent='Elegí tu CV en la ventana de archivos para iniciar el análisis.';fileInput?.click()}});
   form.addEventListener('submit',event=>{
     if(!form.reportValidity()){event.preventDefault();fileStatus.textContent='Selecciona un archivo antes de iniciar el análisis.';fileInput?.focus();return}
     // If Bootstrap did not load (for example, while offline), use the regular

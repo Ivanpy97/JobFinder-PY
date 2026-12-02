@@ -23,6 +23,12 @@ El proyecto usa versiones semánticas:
 - El formulario de carga también funciona si Bootstrap no está disponible; antes podía cancelar el envío sin mandar el archivo.
 - Los errores de tamaño y conexión ahora se explican dentro del progreso de carga.
 
+## 0.11.4 — perfiles locales y análisis visible del CV
+
+- El botón de carga abre el selector de archivos cuando todavía no se eligió un CV y empieza a cargarlo al seleccionarlo.
+- Se muestra una vista previa del texto extraído para confirmar qué leyó el sistema.
+- El acceso local permite elegir perfiles existentes o crear uno nuevo sin contraseña.
+
 ## 0.11.0 — preparación automática de IA local
 
 - El inicio de Windows comprueba e instala Ollama si hace falta y descarga el modelo configurado si aún no está disponible.

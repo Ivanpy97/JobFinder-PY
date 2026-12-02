@@ -1,21 +1,36 @@
 {% extends "base.html" %}{% block content %}
 <main class="auth-card panel {% if mode=='register' %}is-register{% endif %}">
   <div class="auth-logo" aria-label="JobFinder PY"><img class="jobfinder-logo-light" src="{{url_for('static',filename='jobfinder-logo-light.png')}}" alt="JobFinder PY, menos vueltas, más oportunidades"><img class="jobfinder-logo-dark" src="{{url_for('static',filename='jobfinder-logo-dark.png')}}" alt=""></div>
-  <h1>{% if mode=='register' %}Creá tu cuenta{% else %}Ingresá a JobFinder{% endif %}</h1>
-  <p class="muted auth-intro">{% if mode=='register' %}Prepará tu perfil y encontrá oportunidades acordes a tu experiencia.{% else %}Tus preferencias y postulaciones quedan guardadas en tu cuenta.{% endif %}</p>
-  <form method="post" class="auth-form">
-    {% if mode=='register' %}
-    <div class="field"><label for="auth-username">Nombre o usuario</label><input id="auth-username" name="username" autocomplete="username" required minlength="3" placeholder="Tu nombre de usuario"></div>
-    <div class="field"><label for="auth-email">Correo electrónico</label><input id="auth-email" name="email" type="email" autocomplete="email" required placeholder="nombre@correo.com"></div>
-    {% else %}
-    <div class="field"><label for="auth-login">Usuario o correo</label><input id="auth-login" name="login" autocomplete="username" required placeholder="Ingresá tu usuario o correo"></div>
-    {% endif %}
-    <div class="field"><label for="auth-password">Contraseña</label><input id="auth-password" name="password" type="password" autocomplete="{% if mode=='register' %}new-password{% else %}current-password{% endif %}" required minlength="8" placeholder="Mínimo 8 caracteres"></div>
-    <button class="btn btn-auth-primary" type="submit"><span>{% if mode=='register' %}Crear mi cuenta{% else %}Ingresar{% endif %}</span><i class="bi bi-arrow-right"></i></button>
+  {% if mode=='register' %}
+  <h1>Crear perfil</h1>
+  <p class="muted auth-intro">Elegí un nombre para guardar por separado tus currículos, preferencias y postulaciones en este equipo.</p>
+  <form method="post" class="auth-form" action="{{url_for('register')}}">
+    <div class="field"><label for="auth-username">Nombre del perfil</label><input id="auth-username" name="username" autocomplete="nickname" required minlength="2" maxlength="40" autofocus placeholder="Por ejemplo, María"></div>
+    <button class="btn btn-auth-primary" type="submit"><span>Crear perfil y continuar</span><i class="bi bi-arrow-right"></i></button>
   </form>
-  <div class="auth-links">
-    {% if mode=='login' %}<a class="auth-forgot" href="{{url_for('forgot_password')}}">¿Olvidaste tu contraseña?</a>{% endif %}
-    <p>{% if mode=='register' %}¿Ya tenés cuenta? <a href="{{url_for('login')}}">Ingresar</a>{% else %}¿Primera vez? <a href="{{url_for('register')}}">Crear cuenta</a>{% endif %}</p>
+  <div class="auth-links"><a href="{{url_for('login')}}">Volver a los perfiles</a></div>
+  {% else %}
+  {% if users %}
+  <h1>¿Quién va a usar JobFinder?</h1>
+  <p class="muted auth-intro">Elegí un perfil para continuar. Cada uno guarda sus propios currículos y preferencias.</p>
+  <div class="auth-profile-grid" aria-label="Perfiles disponibles">
+    {% for user in users %}
+    <form method="post" action="{{url_for('login')}}">
+      <input type="hidden" name="profile_id" value="{{user.id}}">
+      <button class="auth-profile-button" type="submit"><span class="auth-profile-avatar">{{user.username[:1]|upper}}</span><span class="auth-profile-name">{{user.username}}</span><i class="bi bi-arrow-right"></i></button>
+    </form>
+    {% endfor %}
   </div>
+  <div class="auth-profile-divider"><span>o crear otro perfil</span></div>
+  {% else %}
+  <h1>Crear el primer perfil</h1>
+  <p class="muted auth-intro">Ingresá un nombre para guardar tus currículos, preferencias y postulaciones en este equipo.</p>
+  {% endif %}
+  <form method="post" class="auth-form auth-create-profile" action="{{url_for('register')}}">
+    <div class="field"><label for="auth-new-username" {% if users %}class="visually-hidden"{% endif %}>Nombre {% if users %}del nuevo perfil{% else %}del perfil{% endif %}</label><input id="auth-new-username" name="username" autocomplete="nickname" required minlength="2" maxlength="40" placeholder="Por ejemplo, María"></div>
+    <button class="btn btn-auth-primary" type="submit"><span>{% if users %}Agregar usuario{% else %}Crear perfil y continuar{% endif %}</span><i class="bi bi-arrow-right"></i></button>
+  </form>
+  <div class="auth-local-note">Acceso local sin contraseña</div>
+  {% endif %}
 </main>
 {% endblock %}

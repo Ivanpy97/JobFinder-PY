@@ -1,6 +1,6 @@
 # JobFinder PY
 
-**Versión actual: 0.11.3**
+**Versión actual: 0.11.4**
 
 Aplicación local para buscar empleos, guardar postulaciones y analizar CV. La primera ejecución prepara automáticamente el entorno de Python, instala las dependencias y abre JobFinder en el navegador.
 
@@ -29,7 +29,9 @@ Reinicia JobFinder después de cambiar `.env`. Los archivos de configuración `.
 
 Al iniciar `run_windows.bat`, JobFinder comprueba Ollama. Si falta, descarga y valida el instalador oficial y lo instala para el usuario actual; después descarga el modelo `llama3.1:8b` si todavía no está disponible. La primera preparación necesita Internet y varios GB de espacio. Muestra el avance de la descarga de Ollama y avisa que la descarga inicial del modelo puede tardar varios minutos. La instalación espera a que termine el instalador sin quedar bloqueada por la app gráfica de Ollama. En los siguientes inicios solo verifica el modelo.
 
-En **Mi currículum**, selecciona primero un archivo PDF, DOCX o TXT de hasta 5 MB y luego pulsa **Subir y analizar CV**. La página muestra el nombre del archivo y el progreso; el envío también funciona si no está disponible Bootstrap desde CDN.
+En **Mi currículum**, pulsa **Subir y analizar CV** para elegir un PDF, DOCX o TXT de hasta 5 MB; al seleccionarlo comienza la carga. La página muestra el progreso, los datos detectados y una vista previa del texto extraído. El envío también funciona si no está disponible Bootstrap desde CDN.
+
+El inicio local permite elegir un perfil existente o crear otro sin contraseña. Los currículos, preferencias y postulaciones se guardan por perfil en la base de datos local.
 
 Ollama se ejecuta durante la sesión de JobFinder y se cierra al cerrar la ventana del BAT. El inicio automático de Ollama con Windows se desactiva. Una vez descargado, el modelo puede analizar CV sin conexión a Internet. Si la descarga no está disponible, JobFinder sigue funcionando con el detector local del CV.
 
