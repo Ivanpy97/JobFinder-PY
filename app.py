@@ -10,9 +10,11 @@ from bs4 import BeautifulSoup
 from werkzeug.utils import secure_filename
 from email.message import EmailMessage
 from email.utils import parsedate_to_datetime
+from dotenv import load_dotenv
 import json
 import unicodedata
 import time
+import webbrowser
 from collections import Counter
 try:
     import geonamescache
@@ -32,6 +34,7 @@ except Exception:
     Document = None
 
 APP_DIR = Path(__file__).resolve().parent
+load_dotenv(APP_DIR / ".env")
 DB_PATH = APP_DIR / "jobfinder.db"
 DB_BACKEND = os.environ.get("DB_BACKEND", "sqlite").strip().lower()
 PRIVATE_UPLOAD_DIR = APP_DIR / "private_uploads"
@@ -3200,5 +3203,12 @@ if __name__ == "__main__":
     last_refresh, _ = get_refresh_state()
     if refresh_due(last_refresh):
         start_background_refresh()
-    app.run(host=os.environ.get("HOST", "127.0.0.1"),
-            port=int(os.environ.get("PORT", "5000")), debug=False)
+    host = os.environ.get("HOST", "127.0.0.1")
+    port = int(os.environ.get("PORT", "5000"))
+    if os.environ.get("JOBFINDER_OPEN_BROWSER") == "1":
+        def open_browser():
+            time.sleep(1.5)
+            webbrowser.open(f"http://127.0.0.1:{port}/")
+
+        Thread(target=open_browser, daemon=True).start()
+    app.run(host=host, port=port, debug=False)

@@ -18,6 +18,7 @@ if errorlevel 1 (
 
 set "HOST=127.0.0.1"
 set "PORT=8501"
+set "JOBFINDER_OPEN_BROWSER=1"
 
 if not exist ".venv\Scripts\python.exe" (
   echo Creando el entorno local de Python...
@@ -29,8 +30,19 @@ if not exist ".venv\Scripts\python.exe" (
   )
 )
 
-if exist correo_config.bat call correo_config.bat
+if not exist ".env" (
+  echo Creando la configuracion local inicial...
+  copy /Y ".env.example" ".env" >nul
+  if errorlevel 1 (
+    echo No se pudo crear .env. Revisa que la carpeta permita escribir archivos.
+    pause
+    exit /b 1
+  )
+)
+
+REM Compatibilidad con configuraciones creadas con versiones anteriores.
 if exist ia_config.bat call ia_config.bat
+if exist correo_config.bat call correo_config.bat
 if exist xampp_config.bat call xampp_config.bat
 
 echo Instalando o comprobando dependencias...
@@ -46,6 +58,7 @@ echo.
 echo Iniciando JobFinder PY en http://127.0.0.1:%PORT%/
 echo Deja esta ventana abierta mientras uses JobFinder.
 echo Para cerrar la aplicacion, presiona Ctrl+C.
+echo El navegador se abrira automaticamente.
 echo.
 .venv\Scripts\python.exe app.py
 pause

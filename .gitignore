@@ -16,6 +16,7 @@ uploads/
 tmp/
 
 # Configuración local (puede contener claves y contraseñas)
+.env
 ia_config.bat
 correo_config.bat
 xampp_config.bat

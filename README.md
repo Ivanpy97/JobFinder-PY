@@ -1,60 +1,46 @@
-# JobFinder PY — guía para probar en Windows
+# JobFinder PY
 
-Este paquete instala JobFinder para uso local en una computadora. Cada persona tendrá sus propios usuarios, preferencias, postulaciones y archivos.
+**Versión actual: 0.10.0**
 
-## Requisitos
+Aplicación local para buscar empleos, guardar postulaciones y analizar CV. La primera ejecución prepara automáticamente el entorno de Python, instala las dependencias y abre JobFinder en el navegador.
 
-- Windows 10 u 11.
-- Python 3.10 o superior. Durante la instalación de Python, marca **Add Python to PATH**.
-- Conexión a Internet durante la primera ejecución para descargar las dependencias y consultar portales.
+## Inicio en Windows
 
-No hace falta instalar XAMPP ni configurar MySQL para probar la aplicación. Por defecto usa SQLite local.
-
-## Instalación y primer inicio
-
-1. Descarga y extrae el ZIP completo en una carpeta donde tu usuario pueda guardar archivos, por ejemplo `Documentos\JobFinder`.
-2. Abre la carpeta extraída.
+1. Instala Python 3.10 o superior y marca **Add Python to PATH**.
+2. Extrae el proyecto en una carpeta donde puedas guardar archivos.
 3. Haz doble clic en `run_windows.bat`.
-4. La primera ejecución crea un entorno de Python e instala las dependencias. Puede tardar unos minutos.
-5. Cuando aparezca el mensaje de inicio, abre [http://127.0.0.1:8501](http://127.0.0.1:8501) en el navegador.
-6. Selecciona **Crear cuenta** y configura las preferencias de búsqueda o analiza un CV.
+4. En el primer inicio se crea `.env`, se prepara `.venv` y se instalan los paquetes. El navegador abre JobFinder en `http://127.0.0.1:8501`.
 
-Deja abierta la ventana negra de JobFinder mientras uses la aplicación. Para cerrarla, vuelve a esa ventana y presiona **Ctrl+C**. Los datos quedan guardados en esa computadora para la próxima vez.
+Mantén abierta la ventana de JobFinder mientras lo uses. Presiona **Ctrl+C** para cerrarlo. La base SQLite y los archivos que subas se guardan localmente.
 
-## Base de datos y archivos
+## Configuración opcional
 
-- La base local `jobfinder.db` se crea automáticamente junto a la aplicación.
-- Los CV se guardan localmente en `private_uploads`.
-- No copies tu base de datos ni tu carpeta `private_uploads` al compartir el ZIP. Cada persona debe empezar con sus propios datos.
+Solo se distribuye un archivo `.bat`: `run_windows.bat`. La configuración local se guarda en `.env`, que se crea automáticamente a partir de `.env.example` y no se sube a Git.
 
-## IA opcional
+JobFinder funciona sin completar esos valores. Puedes editar `.env` para activar:
 
-JobFinder comprueba Ollama al iniciar. Si está instalado pero el servicio está apagado, intenta iniciarlo en segundo plano. Para análisis local, instala Ollama y descarga un modelo compatible; por defecto se busca `llama3.1:8b`. La primera descarga del modelo es manual y se hace una sola vez con `ollama pull llama3.1:8b`. El modelo no se incluye en el ZIP porque ocupa varios GB. Si Ollama o el modelo no están disponibles, la app sigue funcionando sin análisis de IA y lo indica en pantalla.
+- **OpenAI:** `OPENAI_API_KEY`; requiere una clave propia y puede generar cargos.
+- **Correo de recuperación:** `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD` y `SMTP_FROM`.
+- **MariaDB/XAMPP:** inicia MySQL y cambia `DB_BACKEND=sqlite` a `DB_BACKEND=mysql`; luego completa los valores `MYSQL_`.
 
-La alternativa OpenAI requiere una clave propia y puede generar cargos. Si la persona decide configurarla, debe copiar `ia_config.example.bat` como `ia_config.bat` y poner su clave en ese archivo. No debe compartir ese archivo.
+Reinicia JobFinder después de cambiar `.env`. Los archivos de configuración `.bat` de versiones anteriores siguen siendo compatibles.
 
-## Correo de recuperación de contraseña
+### IA local con Ollama
 
-El correo de recuperación es opcional y necesita credenciales SMTP propias. Para activarlo, copia `correo_config.example.bat` como `correo_config.bat`, completa los valores del proveedor y reinicia JobFinder. No compartas el archivo configurado.
+Si Ollama ya está instalado, JobFinder intenta iniciarlo automáticamente. El instalador y el modelo no vienen incluidos: el modelo puede ocupar varios GB. Para habilitarlo, instala Ollama y ejecuta una vez `ollama pull llama3.1:8b`. Sin Ollama, la app funciona sin análisis de IA.
 
-## XAMPP opcional
+## Datos privados
 
-Para usar MariaDB de XAMPP en vez de SQLite:
+`jobfinder.db`, `private_uploads`, `.env`, configuraciones locales y logs están excluidos de Git. No compartas esos archivos; contienen datos personales o credenciales.
 
-1. Inicia **MySQL** en XAMPP.
-2. Copia `xampp_config.example.bat` como `xampp_config.bat`.
-3. Revisa el usuario, contraseña y puerto en `xampp_config.bat`.
-4. Ejecuta `run_windows.bat`.
+## Versiones y releases
 
-Para una prueba normal, se recomienda dejar SQLite, que no requiere pasos adicionales.
+El número de versión está en `VERSION` y el historial en `CHANGELOG.md`. Para crear una versión nueva, actualizar su etiqueta y preparar un release en GitHub, sigue [RELEASING.md](RELEASING.md).
 
-## Qué hacer si no inicia
+## Si no inicia
 
-- Si indica que no encuentra Python, reinstala Python 3.10+ y marca **Add Python to PATH**.
+- Si no encuentra Python, instala Python 3.10+ y habilita **Add Python to PATH**.
 - Si falla la instalación de paquetes, revisa la conexión a Internet y vuelve a abrir `run_windows.bat`.
-- Si el puerto 8501 está ocupado, cambia `PORT=8501` en `run_windows.bat` por otro, por ejemplo `8502`, y abre el puerto correspondiente en el navegador.
-- Las fuentes consultan portales públicos; algunos sitios pueden bloquear consultas automáticas o no exponer sus avisos.
+- Si el puerto 8501 está ocupado, cambia `PORT=8501` en `run_windows.bat`.
 
-## Alcance de esta versión
-
-Esta distribución es para pruebas locales. La dirección `127.0.0.1` solo funciona en la computadora donde se ejecuta JobFinder. Para compartirlo por Internet con varias personas hace falta desplegarlo en un servidor de producción y configurar seguridad, HTTPS y una base de datos remota.
+Esta distribución es para pruebas locales. Para compartirla por Internet con varias personas hace falta desplegarla en un servidor y configurar seguridad, HTTPS y una base de datos remota.
