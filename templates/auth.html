@@ -15,10 +15,10 @@
   <p class="muted auth-intro">Elegí un perfil para continuar. Cada uno guarda sus propios currículos y preferencias.</p>
   <div class="auth-profile-grid" aria-label="Perfiles disponibles">
     {% for user in users %}
-    <form method="post" action="{{url_for('login')}}">
-      <input type="hidden" name="profile_id" value="{{user.id}}">
-      <button class="auth-profile-button" type="submit"><span class="auth-profile-avatar">{{user.username[:1]|upper}}</span><span class="auth-profile-name">{{user.username}}</span><i class="bi bi-arrow-right"></i></button>
-    </form>
+    <div class="auth-profile-item">
+      <form method="post" action="{{url_for('login')}}"><input type="hidden" name="profile_id" value="{{user.id}}"><button class="auth-profile-button" type="submit"><span class="auth-profile-avatar">{{user.username[:1]|upper}}</span><span class="auth-profile-name">{{user.username}}</span><i class="bi bi-arrow-right"></i></button></form>
+      <form method="post" action="{{url_for('delete_local_profile')}}" class="auth-profile-delete-form" onsubmit="return confirm('¿Eliminar este perfil? Se borrarán su CV, preferencias, postulaciones e historial ATS. Esta acción no se puede deshacer.')"><input type="hidden" name="profile_id" value="{{user.id}}"><button class="auth-profile-delete" type="submit"><i class="bi bi-trash3"></i> Borrar usuario</button></form>
+    </div>
     {% endfor %}
   </div>
   <div class="auth-profile-divider"><span>o crear otro perfil</span></div>

@@ -13,20 +13,20 @@
     <button class="btn btn-action-ai"><i class="bi bi-upload"></i> Subir y analizar CV</button>
   </form>
 </div>
-<div class="modal fade cv-import-modal" id="cvImportModal" tabindex="-1" aria-labelledby="cvImportTitle" aria-hidden="true" data-bs-backdrop="static" data-bs-keyboard="false">
-  <div class="modal-dialog modal-dialog-centered"><div class="modal-content"><div class="modal-body">
-    <div class="d-flex justify-content-between align-items-start"><h2 id="cvImportTitle">IMPORTANDO TU CV</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Continuar en segundo plano"></button></div>
-    <p class="cv-import-copy">Leemos el archivo y detectamos cargos, habilidades y formación para actualizar tu búsqueda.</p>
+<div class="cv-import-overlay" id="cvImportModal" tabindex="-1" aria-labelledby="cvImportTitle" aria-hidden="true" hidden>
+  <div class="cv-import-dialog" role="dialog" aria-modal="true" aria-labelledby="cvImportTitle">
+    <div class="d-flex justify-content-between align-items-start"><h2 id="cvImportTitle">IMPORTANDO TU CV</h2><button type="button" class="cv-import-close" data-cv-import-dismiss aria-label="Continuar en segundo plano">×</button></div>
+    <p class="cv-import-copy" id="cvImportCopy">Leemos el archivo y detectamos cargos, habilidades y formación para actualizar tu búsqueda.</p>
     <div class="d-flex justify-content-between align-items-center cv-import-status"><b id="cvImportStatus">Subiendo archivo...</b><span id="cvImportElapsed">0 s</span></div>
     <div class="progress cv-import-progress"><div id="cvImportProgressBar" class="progress-bar" style="width:4%"></div></div>
-    <div class="cv-import-steps"><span data-import-step="upload"><i class="bi bi-circle"></i> Subiendo</span><span data-import-step="reading"><i class="bi bi-circle"></i> Leyendo documento</span><span data-import-step="analyzing"><i class="bi bi-circle"></i> Analizando contenido</span><span data-import-step="ready"><i class="bi bi-circle"></i> Actualizando perfil</span></div>
-    <div class="cv-import-footer"><span>El tiempo depende del tamaño y formato del archivo.</span><button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">Continuar en segundo plano</button></div>
-  </div></div></div>
+    <div class="cv-import-steps"><span data-import-step="upload"><i class="bi bi-circle"></i> Subiendo</span><span data-import-step="reading"><i class="bi bi-circle"></i> Leyendo</span><span data-import-step="extracting"><i class="bi bi-circle"></i> Extrayendo texto</span><span data-import-step="analyzing"><i class="bi bi-circle"></i> Analizando</span><span data-import-step="ready"><i class="bi bi-circle"></i> Guardando</span></div>
+    <div class="cv-import-footer"><span>El tiempo depende del tamaño y formato del archivo.</span><button type="button" class="btn btn-sm btn-secondary" data-cv-import-dismiss>Continuar en segundo plano</button></div>
+  </div>
 </div>
 {% if cv %}
 <div class="panel" style="margin-top:16px">
   <div class="d-flex flex-wrap justify-content-between align-items-center gap-2"><div><h2 class="h5 mb-1">CV cargado</h2><div><b>{{cv.original_name}}</b> <span class="text-secondary small">· Analizado {{cv.uploaded_at}}</span></div></div>
-    <form method="post" action="{{url_for('run_cv_ats')}}"><button class="btn btn-action-ats"><i class="bi bi-clipboard2-check"></i> Hacer test ATS</button></form>
+    <form method="post" action="{{url_for('run_cv_ats')}}" id="cvAtsForm"><button class="btn btn-action-ats" type="submit"><i class="bi bi-clipboard2-check"></i> Hacer test ATS</button></form>
   </div>
 </div>
   <div class="panel" style="margin-top:16px"><h2 class="h5">Datos detectados en este CV</h2>
@@ -42,7 +42,7 @@
   {% else %}<p class="muted mb-0">Todavía no hiciste un test ATS. Cada análisis se guardará acá para que puedas consultarlo después.</p>{% endif %}
 </div>
 {% if ats_report %}
-<div class="panel" style="margin-top:16px">
+<div class="panel" id="atsResult" style="margin-top:16px">
   <div class="d-flex justify-content-between align-items-center flex-wrap gap-2"><div><h2 class="h5 mb-0">Resultado del test ATS estricto</h2><div class="small muted">Evaluación estructural y de contenido · escala de 0 a 100</div>{% if ats_source_name %}<div class="small muted mt-1">CV analizado: <strong>{{ats_source_name}}</strong></div>{% endif %}</div><strong class="text-primary fs-5">{{ats_report.score}} / 100</strong></div>
   <div class="progress my-3"><div class="progress-bar" role="progressbar" aria-valuenow="{{ats_report.score}}" aria-valuemin="0" aria-valuemax="100" style="width:{{ats_report.score}}%"></div></div>
   {% if ats_report.source_grounded %}<p class="muted">Las referencias de abajo salen del archivo indicado. Si una sección o un dato no aparece en ese CV, el sistema lo señala en vez de inventarlo.</p>{% else %}<p class="alert alert-warning">Este resultado es de un escaneo anterior. No guardaba el texto original del CV, así que las muestras anteriores se ocultaron para no atribuirle datos incorrectos. Volvé a cargar ese archivo y hacé un nuevo test ATS.</p>{% endif %}
@@ -56,27 +56,30 @@
 {% endif %}
 <script>
 (()=>{
-  const form=document.getElementById('cvImportForm'); if(!form)return;
-  const fileInput=document.getElementById('cvFileInput'), fileStatus=document.getElementById('cvFileStatus');
-  const uploadButton=form.querySelector('button[type="submit"]'); let chooseThenUpload=false;
-  fileInput?.addEventListener('change',()=>{const file=fileInput.files?.[0];fileStatus.textContent=file?`Archivo seleccionado: ${file.name}`:'Pulsa “Subir y analizar CV” para elegir el archivo.';fileStatus.classList.toggle('is-selected',!!file);if(file&&chooseThenUpload){chooseThenUpload=false;form.requestSubmit(uploadButton)}});
-  uploadButton?.addEventListener('click',event=>{if(!fileInput?.files?.length){event.preventDefault();chooseThenUpload=true;fileStatus.textContent='Elegí tu CV en la ventana de archivos para iniciar el análisis.';fileInput?.click()}});
-  form.addEventListener('submit',event=>{
-    if(!form.reportValidity()){event.preventDefault();fileStatus.textContent='Selecciona un archivo antes de iniciar el análisis.';fileInput?.focus();return}
-    // If Bootstrap did not load (for example, while offline), use the regular
-    // form POST instead of cancelling submission and leaving the page idle.
-    if(!window.bootstrap?.Modal)return;
-    event.preventDefault();
-    const modal=window.bootstrap.Modal.getOrCreateInstance(document.getElementById('cvImportModal')); modal.show();
-    const status=document.getElementById('cvImportStatus'), elapsed=document.getElementById('cvImportElapsed'), bar=document.getElementById('cvImportProgressBar');
-    const labels={upload:'Subiendo archivo...',reading:'Leyendo el documento...',analyzing:'Analizando el contenido...',ready:'Actualizando tus preferencias...'};
-    const widths={upload:12,reading:38,analyzing:66,ready:88}; let current='upload', seconds=0, uploadDone=false;
-    const setStage=name=>{current=name;status.textContent=labels[name];bar.style.width=widths[name]+'%';document.querySelectorAll('[data-import-step]').forEach(step=>{const index=['upload','reading','analyzing','ready'].indexOf(step.dataset.importStep), active=['upload','reading','analyzing','ready'].indexOf(name);step.classList.toggle('done',index<active);step.classList.toggle('current',index===active);step.querySelector('i').className=index<active?'bi bi-check-lg':index===active?'bi bi-arrow-repeat spin':'bi bi-circle'});};
-    setStage('upload'); const timer=setInterval(()=>{seconds++;elapsed.textContent=seconds+' s';if(uploadDone&&seconds>=2&&current==='reading')setStage('analyzing');if(uploadDone&&seconds>=4&&current==='analyzing')setStage('ready')},1000);
-    const xhr=new XMLHttpRequest(); xhr.open('POST',form.action||window.location.href); xhr.upload.onprogress=e=>{if(current==='upload'&&e.lengthComputable)bar.style.width=Math.max(8,Math.min(35,Math.round(e.loaded/e.total*35)))+'%'};xhr.upload.onload=()=>{uploadDone=true;setStage('reading')};
-    xhr.onload=()=>{clearInterval(timer);if(xhr.status>=200&&xhr.status<400){bar.style.width='100%';status.textContent='Listo';window.location.assign(xhr.responseURL||window.location.href)}else{status.textContent=xhr.status===413?'El archivo supera el límite de 5 MB.':'No se pudo procesar el CV. Revisa el formato y vuelve a intentarlo.';bar.classList.add('bg-danger')}};
-    xhr.onerror=()=>{clearInterval(timer);status.textContent='Error de conexión. Intentá subirlo nuevamente.';bar.classList.add('bg-danger')};xhr.send(new FormData(form));
-  });
+  const modal=document.getElementById('cvImportModal');
+  if(modal&&modal.parentElement!==document.body)document.body.appendChild(modal);
+  const status=document.getElementById('cvImportStatus'), elapsed=document.getElementById('cvImportElapsed'), bar=document.getElementById('cvImportProgressBar');
+  const steps=['upload','reading','extracting','analyzing','ready']; let timer=null, activeMode='upload', elapsedSeconds=0, waitingForUpload=false;
+  const labels={upload:{upload:'Subiendo archivo...',reading:'Leyendo el documento...',extracting:'Extrayendo el texto...',analyzing:'Analizando el contenido...',ready:'Actualizando tus preferencias...'},ats:{upload:'Preparando el test ATS...',reading:'Leyendo el CV...',extracting:'Extrayendo el texto...',analyzing:'Evaluando compatibilidad ATS...',ready:'Guardando el resultado...'}};
+  const widths={upload:10,reading:28,extracting:48,analyzing:70,ready:90};
+  const setStage=name=>{status.textContent=labels[activeMode][name];bar.style.width=widths[name]+'%';document.querySelectorAll('[data-import-step]').forEach(step=>{const index=steps.indexOf(step.dataset.importStep),active=steps.indexOf(name),icon=step.querySelector('i');step.classList.toggle('done',index<active);step.classList.toggle('current',index===active);icon.className=index<active?'bi bi-check-lg':index===active?'bi bi-arrow-repeat spin':'bi bi-circle'})};
+  const showProgress=mode=>{activeMode=mode;waitingForUpload=mode==='upload';elapsedSeconds=0;elapsed.textContent='0 s';bar.classList.remove('bg-danger');bar.style.width='4%';document.getElementById('cvImportTitle').textContent=mode==='ats'?'REALIZANDO TEST ATS':'IMPORTANDO TU CV';document.getElementById('cvImportCopy').textContent=mode==='ats'?'Revisamos el contenido y los criterios ATS del CV para preparar el resultado.':'Leemos el archivo, extraemos su texto y detectamos cargos, habilidades y formación.';modal.hidden=false;modal.setAttribute('aria-hidden','false');document.body.classList.add('cv-import-open');setStage('upload');if(timer)clearInterval(timer);timer=setInterval(()=>{if(waitingForUpload)return;elapsedSeconds++;elapsed.textContent=elapsedSeconds+' s';const stage=elapsedSeconds<2?'reading':elapsedSeconds<5?'extracting':elapsedSeconds<10?'analyzing':'ready';if(stage!==document.querySelector('[data-import-step].current')?.dataset.importStep)setStage(stage)},1000)};
+  document.querySelectorAll('[data-cv-import-dismiss]').forEach(button=>button.addEventListener('click',()=>{modal.hidden=true;modal.setAttribute('aria-hidden','true');document.body.classList.remove('cv-import-open')}));
+  const form=document.getElementById('cvImportForm');
+  if(form){
+    const fileInput=document.getElementById('cvFileInput'),fileStatus=document.getElementById('cvFileStatus'),uploadButton=form.querySelector('button[type="submit"]');let chooseThenUpload=false;
+    fileInput?.addEventListener('change',()=>{const file=fileInput.files?.[0];fileStatus.textContent=file?`Archivo seleccionado: ${file.name}`:'Pulsa “Subir y analizar CV” para elegir el archivo.';fileStatus.classList.toggle('is-selected',!!file);if(file&&chooseThenUpload){chooseThenUpload=false;form.requestSubmit(uploadButton)}});
+    uploadButton?.addEventListener('click',event=>{if(!fileInput?.files?.length){event.preventDefault();chooseThenUpload=true;fileStatus.textContent='Elegí tu CV en la ventana de archivos para iniciar el análisis.';fileInput?.click()}});
+    form.addEventListener('submit',event=>{
+      if(!form.reportValidity()){event.preventDefault();fileStatus.textContent='Selecciona un archivo antes de iniciar el análisis.';fileInput?.focus();return}
+      event.preventDefault();showProgress('upload');let uploadDone=false;
+      const progressTimer=timer;const xhr=new XMLHttpRequest();xhr.open('POST',form.action||window.location.href);xhr.upload.onprogress=e=>{if(!uploadDone&&e.lengthComputable)bar.style.width=Math.max(8,Math.min(32,Math.round(e.loaded/e.total*32)))+'%'};xhr.upload.onload=()=>{uploadDone=true;waitingForUpload=false;elapsedSeconds=0;setStage('reading')};
+      xhr.onload=()=>{clearInterval(progressTimer);if(xhr.status>=200&&xhr.status<400){bar.style.width='100%';status.textContent='Listo';window.location.assign(xhr.responseURL||window.location.href)}else{status.textContent=xhr.status===413?'El archivo supera el límite de 5 MB.':'No se pudo procesar el CV. Revisa el formato y vuelve a intentarlo.';bar.classList.add('bg-danger')}};
+      xhr.onerror=()=>{clearInterval(progressTimer);status.textContent='Error de conexión. Intentá subirlo nuevamente.';bar.classList.add('bg-danger')};xhr.send(new FormData(form));
+    });
+  }
+  const atsForm=document.getElementById('cvAtsForm');atsForm?.addEventListener('submit',()=>{showProgress('ats');const button=atsForm.querySelector('button[type="submit"]');button.disabled=true;button.innerHTML='<span class="spinner-border spinner-border-sm me-2"></span>Calculando test ATS...'});
+  if(new URLSearchParams(window.location.search).has('scan'))requestAnimationFrame(()=>document.getElementById('atsResult')?.scrollIntoView({behavior:'smooth',block:'start'}));
 })();
 </script>
 {% endblock %}

@@ -29,6 +29,12 @@ El proyecto usa versiones semánticas:
 - Se muestra una vista previa del texto extraído para confirmar qué leyó el sistema.
 - El acceso local permite elegir perfiles existentes o crear uno nuevo sin contraseña.
 
+## 0.11.5 — progreso visible y administración de perfiles
+
+- La carga del CV muestra un diálogo independiente de Bootstrap con las etapas de lectura, extracción y análisis.
+- El test ATS muestra su propio progreso y lleva directamente al resultado guardado.
+- Se pueden borrar perfiles desde el selector, con confirmación y eliminación de sus datos asociados.
+
 ## 0.11.0 — preparación automática de IA local
 
 - El inicio de Windows comprueba e instala Ollama si hace falta y descarga el modelo configurado si aún no está disponible.

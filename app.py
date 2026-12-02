@@ -651,6 +651,33 @@ def logout():
     session.clear()
     return redirect(url_for("login"))
 
+@app.route("/profile/delete", methods=["POST"])
+def delete_local_profile():
+    try:
+        profile_id = int(request.form.get("profile_id", ""))
+    except (TypeError, ValueError):
+        profile_id = 0
+    stored_name = None
+    with db() as con:
+        user = con.execute("SELECT id,username FROM users WHERE id=?", (profile_id,)).fetchone()
+        if not user:
+            flash("Ese perfil ya no está disponible.")
+            return redirect(url_for("login"))
+        cv = con.execute("SELECT stored_name FROM user_cvs WHERE user_id=?", (profile_id,)).fetchone()
+        stored_name = cv["stored_name"] if cv else None
+        con.execute("DELETE FROM applications WHERE user_id=?", (profile_id,))
+        con.execute("DELETE FROM users WHERE id=?", (profile_id,))
+        con.execute("DELETE FROM app_state WHERE key IN (?,?)",
+                    (f"last_profile_refresh:{profile_id}", f"linkedin_role_cursor:{profile_id}"))
+    if stored_name:
+        cv_path = PRIVATE_UPLOAD_DIR / Path(stored_name).name
+        if cv_path.is_file():
+            cv_path.unlink()
+    if session.get("user_id") == profile_id:
+        session.clear()
+    flash(f"Se eliminó el perfil {user['username']} con sus preferencias, postulaciones y CV.")
+    return redirect(url_for("login"))
+
 @app.route("/preferences", methods=["GET","POST"])
 @login_required
 def preferences():
@@ -1698,13 +1725,16 @@ def run_cv_ats():
     try:
         path = PRIVATE_UPLOAD_DIR / cv["stored_name"]
         extracted = extract_cv_text(path, path.suffix.lower()) if path.exists() else cv["extracted_text"]
+        if len((extracted or "").strip()) < 30:
+            raise ValueError("No se pudo leer suficiente texto del CV. Cargá un PDF con texto seleccionable o un archivo DOCX/TXT.")
         report = analyze_cv_ats(extracted)
         with db() as con:
             con.execute("UPDATE user_cvs SET extracted_text=?,skills=? WHERE user_id=?", (extracted, ", ".join(detect_cv_skills(extracted)), session["user_id"]))
             cur = con.execute("INSERT INTO cv_ats_history(user_id,original_name,score,report_json) VALUES(?,?,?,?)",
                               (session["user_id"], cv["original_name"], report["score"], json.dumps(report, ensure_ascii=False)))
             scan_id = cur.lastrowid
-        return redirect(url_for("my_cv", scan=scan_id))
+        flash("Test ATS completado y guardado en el historial.")
+        return redirect(url_for("my_cv", scan=scan_id) + "#atsResult")
     except Exception as exc:
         flash(f"No se pudo completar el test ATS: {exc}")
         return redirect(url_for("my_cv"))
