@@ -6,6 +6,12 @@ El proyecto usa versiones semánticas:
 - **MINOR** (`0.11.0`): funciones nuevas compatibles.
 - **MAJOR** (`1.0.0`): cambios incompatibles o una versión estable 1.0.
 
+## 0.11.1 — progreso de la preparación de IA
+
+- La primera descarga de Ollama muestra una barra con MB descargados y porcentaje.
+- Se informa que descargar el modelo inicial puede tardar varios minutos y requiere varios GB; Ollama muestra su progreso durante esa descarga.
+- Se habilita UTF-8 en la consola de Windows para mostrar correctamente los mensajes.
+
 ## 0.11.0 — preparación automática de IA local
 
 - El inicio de Windows comprueba e instala Ollama si hace falta y descarga el modelo configurado si aún no está disponible.
