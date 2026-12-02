@@ -12,6 +12,11 @@ El proyecto usa versiones semánticas:
 - Se informa que descargar el modelo inicial puede tardar varios minutos y requiere varios GB; Ollama muestra su progreso durante esa descarga.
 - Se habilita UTF-8 en la consola de Windows para mostrar correctamente los mensajes.
 
+## 0.11.2 — espera correcta del instalador de Ollama
+
+- El inicio espera únicamente a que termine el instalador, aunque Ollama abra su aplicación gráfica.
+- La aplicación de Ollama se mantiene oculta durante la instalación inicial; JobFinder inicia el servicio cuando está listo.
+
 ## 0.11.0 — preparación automática de IA local
 
 - El inicio de Windows comprueba e instala Ollama si hace falta y descarga el modelo configurado si aún no está disponible.

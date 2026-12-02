@@ -92,7 +92,21 @@ try {
         Write-Progress -Activity 'Preparando IA local' -Status 'Instalando Ollama para este usuario...' -PercentComplete 30
         Write-Host 'Instalando Ollama para este usuario...'
         $ollamaTouched = $true
-        $install = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES' -Wait -PassThru
+        # Ollama may launch its tray app while installing. -Wait can then wait
+        # for that child app to close instead of only waiting for the installer.
+        # This marker asks Ollama to start hidden during this first installation.
+        $markerDir = Join-Path $localAppData 'Ollama'
+        $markerFile = Join-Path $markerDir 'upgraded'
+        if (-not (Test-Path -LiteralPath $markerDir)) {
+            New-Item -ItemType Directory -Path $markerDir -Force | Out-Null
+        }
+        New-Item -ItemType File -Path $markerFile -Force | Out-Null
+        try {
+            $install = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES' -PassThru
+            $install.WaitForExit()
+        } finally {
+            Remove-Item -LiteralPath $markerFile -Force -ErrorAction SilentlyContinue
+        }
         if ($install.ExitCode -ne 0) {
             throw "El instalador de Ollama termino con el codigo $($install.ExitCode)."
         }
