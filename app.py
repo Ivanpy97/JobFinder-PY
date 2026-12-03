@@ -10,7 +10,11 @@ from bs4 import BeautifulSoup
 from werkzeug.utils import secure_filename
 from email.message import EmailMessage
 from email.utils import parsedate_to_datetime
-from dotenv import load_dotenv
+try:
+    from dotenv import load_dotenv
+except ImportError:
+    def load_dotenv(*_args, **_kwargs):
+        return False
 import json
 import unicodedata
 import time
@@ -41,18 +45,33 @@ PRIVATE_UPLOAD_DIR = APP_DIR / "private_uploads"
 PRIVATE_UPLOAD_DIR.mkdir(exist_ok=True)
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
-app.secret_key = os.environ.get("SECRET_KEY", "cambia-esta-clave-local")
+# Unique per-boot token invalidates any stale browser session cookie from previous .bat runs.
+SERVER_BOOT_ID = secrets.token_hex(16)
+app.secret_key = os.environ.get("SECRET_KEY", "cambia-esta-clave-local") + ":" + SERVER_BOOT_ID
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 
+@app.before_request
+def enforce_fresh_boot_session():
+    if session.get("user_id") and session.get("boot_id") != SERVER_BOOT_ID:
+        session.clear()
+
 @app.after_request
 def prevent_authenticated_page_cache(response):
-    # Do not serve an old authenticated dashboard from browser history.
-    if session.get("user_id"):
+    # Do not serve stale auth or dashboard pages from browser cache.
+    if session.get("user_id") or request.endpoint in ("login", "register", "dashboard", "my_cv", "preferences"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
     return response
+
+@app.errorhandler(413)
+def handle_file_too_large(_err):
+    msg = "El archivo supera el límite máximo permitido de 5 MB."
+    if request.headers.get("X-Requested-With") == "XMLHttpRequest" or "application/json" in request.headers.get("Accept", ""):
+        return jsonify({"ok": False, "error": msg}), 413
+    flash(msg)
+    return redirect(url_for("my_cv"))
 
 refresh_lock = Lock()
 refresh_interval_minutes = 20
@@ -69,7 +88,8 @@ _ollama_service_process = None
 def login_required(fn):
     @functools.wraps(fn)
     def wrapped(*args, **kwargs):
-        if not session.get("user_id"):
+        if not session.get("user_id") or session.get("boot_id") != SERVER_BOOT_ID:
+            session.clear()
             return redirect(url_for("login"))
         return fn(*args, **kwargs)
     return wrapped
@@ -210,13 +230,32 @@ def _mysql_db():
         connection.close()
         raise
 
+class _SQLiteConnection:
+    """Context manager around sqlite3.Connection that always closes on exit."""
+    def __init__(self, conn):
+        self._conn = conn
+    def __enter__(self):
+        return self._conn
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            if exc_type is None:
+                self._conn.commit()
+            else:
+                self._conn.rollback()
+        finally:
+            self._conn.close()
+        return False
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
 def db():
     if DB_BACKEND in ("mysql", "mariadb", "xampp"):
         return _mysql_db()
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+    conn.execute("PRAGMA busy_timeout = 10000")
+    return _SQLiteConnection(conn)
 
 def migrate_sqlite_into_mysql_if_empty(mysql_con):
     """One-time, non-destructive import of the existing local SQLite records."""
@@ -281,10 +320,12 @@ def repair_cv_word_spacing(value):
     return re.sub(r"\s+", " ", text).strip()
 
 def clean_profile_list(value):
-    return ", ".join(dict.fromkeys(
-        repair_cv_word_spacing(item).strip(" ,.;")
-        for item in str(value or "").split(",") if repair_cv_word_spacing(item).strip(" ,.;")
-    ))
+    cleaned_items = []
+    for item in str(value or "").split(","):
+        cleaned = repair_cv_word_spacing(item).strip(" ,.;")
+        if cleaned and not _is_date_or_period_text(cleaned):
+            cleaned_items.append(cleaned)
+    return ", ".join(dict.fromkeys(cleaned_items))
 
 MODALITY_OPTIONS = ("Presencial", "Híbrido", "Remota", "Medio tiempo", "Temporal")
 
@@ -536,62 +577,17 @@ def init_db():
                 con.execute("INSERT INTO sources(name,sector,source_type,url,method,frequency,status,notes) VALUES(?,?,?,?,?,?,?,?)", row)
         deduplicate_sources(con)
 
-        # Initial snapshot of public vacancies researched on 2026-11-27.
-        # These are NOT a live feed; users should verify each listing at its source.
-        if con.execute("SELECT COUNT(*) FROM vacancies").fetchone()[0] == 0:
-            source_map = {r["name"]: r["id"] for r in con.execute("SELECT id,name FROM sources").fetchall()}
-            extra_sources = [
-                ("LinkedIn Jobs - Paraguay", "General", "Agregador", "https://py.linkedin.com/jobs/an%C3%A1lisis-de-datos-empleos", "Consulta pública / revisión", "Diaria", "Identificado"),
-                ("CazVid - Talenthub", "Comercial", "Portal de empleo", "https://cazvid.com/es/empleo/analista-comercial-2b78cdac", "Página pública de oferta", "Diaria", "Identificado"),
-            ]
-            for row in extra_sources:
-                found = find_duplicate_source(con, row[0], row[3])
-                if found:
-                    source_map[row[0]] = found["id"]
-                else:
-                    cur = con.execute("INSERT INTO sources(name,sector,source_type,url,method,frequency,status) VALUES(?,?,?,?,?,?,?)", row)
-                    source_map[row[0]] = cur.lastrowid
-            listings = [
-              ("Data Analyst (Python) - Remote Work", "BairesDev", "Datos y BI", "Paraguay", "Remoto", "No informado", "No informado",
-               "Publicación visible en LinkedIn como publicada hace pocas horas. Revisar requisitos y elegibilidad geográfica en la oferta original.",
-               "2026-11-27", None, source_map["LinkedIn Jobs - Paraguay"],
-               "https://py.linkedin.com/jobs/view/data-analyst-python-remote-work-at-bairesdev-4485778082",
-               "Portal", "https://py.linkedin.com/jobs/view/data-analyst-python-remote-work-at-bairesdev-4485778082", None, None, "Nueva"),
-              ("Analytics Engineer (Power BI & Microsoft Fabric) - Remote Work", "BairesDev", "Datos y BI", "Departamento Central, Paraguay", "Remoto", "No informado", "No informado",
-               "Publicación visible en LinkedIn como publicada hace aproximadamente 10 horas. Perfil de ingeniería de analítica; revisar seniority y requisitos técnicos antes de postular.",
-               "2026-11-27", None, source_map["LinkedIn Jobs - Paraguay"],
-               "https://py.linkedin.com/jobs/an%C3%A1lisis-de-datos-empleos",
-               "Portal", "https://py.linkedin.com/jobs/an%C3%A1lisis-de-datos-empleos", None, None, "Nueva"),
-              ("Analista de Inteligencia de Negocios Sr. - Chacomer SAE", "Grupo Chacomer", "Datos y BI", "Asunción, Paraguay", "No informada", "Senior", "No informado",
-               "Análisis de inteligencia de negocios. LinkedIn mostraba la vacante hace aproximadamente 4 días en la consulta del 27/11/2026. Por seniority, revisar requisitos antes de postular.",
-               "2026-11-23", None, source_map["LinkedIn Jobs - Paraguay"],
-               "https://py.linkedin.com/jobs/view/analista-de-inteligencia-de-negocios-sr-chacomer-sae-at-grupo-chacomer-4483018878",
-               "Portal", "https://py.linkedin.com/jobs/view/analista-de-inteligencia-de-negocios-sr-chacomer-sae-at-grupo-chacomer-4483018878", None, None, "Nueva"),
-              ("ANALISTA BI - LOGÍSTICA", "Evaluar", "Datos y BI", "San Lorenzo, Central, Paraguay", "No informada", "No informado", "No informado",
-               "Vacante listada en LinkedIn como publicada hace 4 días. Consultar descripción completa, empresa contratante y método de postulación en la publicación.",
-               "2026-11-23", None, source_map["LinkedIn Jobs - Paraguay"],
-               "https://py.linkedin.com/jobs/an%C3%A1lisis-de-datos-empleos",
-               "Portal", "https://py.linkedin.com/jobs/an%C3%A1lisis-de-datos-empleos", None, None, "Nueva"),
-              ("Data Analyst Junior", "EY", "Datos y BI", "Paraguay", "No informada", "Junior", "No informado",
-               "LinkedIn mostraba la vacante hace aproximadamente dos semanas. La fecha y disponibilidad deben confirmarse en el portal de la empresa.",
-               "2026-11-13", None, source_map["LinkedIn Jobs - Paraguay"],
-               "https://py.linkedin.com/jobs/an%C3%A1lisis-de-datos-empleos",
-               "Portal", "https://py.linkedin.com/jobs/an%C3%A1lisis-de-datos-empleos", None, None, "Nueva"),
-              ("Analista BI", "Empresa Confidencial", "Datos y BI", "Asunción, Paraguay", "No informada", "1 a 2 años", "No informado",
-               "Analista de Inteligencia de Negocios con Tableau. Desarrollo y mantenimiento de dashboards e indicadores financieros. Publicación observada recientemente; verificar que siga abierta.",
-               "2026-11-27", None, source_map["LinkedIn Jobs - Paraguay"],
-               "https://py.linkedin.com/jobs/view/analista-bi-at-empresa-confidencial-4494160557",
-               "Portal", "https://py.linkedin.com/jobs/view/analista-bi-at-empresa-confidencial-4494160557", None, None, "Nueva"),
-              ("Analista Comercial", "Talenthub", "Comercial", "Asunción, Paraguay", "Presencial", "2 años", "No informado",
-               "Consolidar y analizar ventas, clientes, canales y productos; elaborar reportes y tableros; seguimiento de KPIs. Se valoran SAP y Power BI. La publicación indica enviar CV por correo o WhatsApp con referencia ANALISTA COMERCIAL; el aviso no expone aquí el correo ni el teléfono.",
-               "2026-11-16", "2027-02-15", source_map["CazVid - Talenthub"],
-               "https://cazvid.com/es/empleo/analista-comercial-2b78cdac",
-               "Portal", "https://cazvid.com/es/empleo/analista-comercial-2b78cdac", None, "Postulación – Analista Comercial – Pedro Rolón", "Nueva"),
-            ]
-            con.executemany("""INSERT INTO vacancies
-              (title,company,sector,location,modality,seniority,salary,description,published_date,expiry_date,
-               source_id,source_url,application_method,application_url,email,email_subject,status)
-              VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", listings)
+        # Ensure a general Paraguay job board exists without seeding vacancies tied to any fixed profession.
+        general_linkedin = (
+            "LinkedIn Jobs - Paraguay", "General", "Agregador",
+            "https://py.linkedin.com/jobs/search/?location=Paraguay",
+            "Consulta pública / revisión", "Diaria", "Activo",
+        )
+        if not find_duplicate_source(con, general_linkedin[0], general_linkedin[3]):
+            con.execute(
+                "INSERT INTO sources(name,sector,source_type,url,method,frequency,status) VALUES(?,?,?,?,?,?,?)",
+                general_linkedin,
+            )
         # Rebuild preferences once when extraction/profile rules change; the saved
         # fingerprint keeps later manual edits intact until a different CV is uploaded.
         for cv_row in con.execute("SELECT user_id FROM user_cvs WHERE extracted_text IS NOT NULL"):
@@ -622,6 +618,7 @@ def register():
             session.clear()
             session["user_id"] = cur.lastrowid
             session["username"] = username
+            session["boot_id"] = SERVER_BOOT_ID
             return redirect(url_for("onboarding"))
         except sqlite3.IntegrityError:
             flash("No se pudo crear ese perfil. Probá con otro nombre.")
@@ -629,6 +626,8 @@ def register():
 
 @app.route("/login", methods=["GET","POST"])
 def login():
+    if request.method == "GET" and request.args.get("fresh") == "1":
+        session.clear()
     if request.method == "POST":
         try:
             profile_id = int(request.form.get("profile_id", ""))
@@ -640,11 +639,12 @@ def login():
             session.clear()
             session["user_id"] = user["id"]
             session["username"] = user["username"]
+            session["boot_id"] = SERVER_BOOT_ID
             return redirect(url_for("dashboard"))
         flash("Elegí un perfil disponible o crea uno nuevo.")
     with db() as con:
         users = con.execute("SELECT id,username FROM users ORDER BY lower(username),id").fetchall()
-    return render_template("auth.html", mode="login", users=users)
+    return render_template("auth.html", mode="login", users=users, fresh_boot=(request.args.get("fresh") == "1"))
 
 @app.route("/logout")
 def logout():
@@ -678,6 +678,15 @@ def delete_local_profile():
     flash(f"Se eliminó el perfil {user['username']} con sus preferencias, postulaciones y CV.")
     return redirect(url_for("login"))
 
+def _clear_user_ai_rank_cache(user_id):
+    with ai_rank_lock:
+        for k, (uid, _, _) in list(ai_rank_cache.items()):
+            if uid == user_id:
+                ai_rank_cache.pop(k, None)
+        for k, uid in list(ai_rank_pending.items()):
+            if uid == user_id:
+                ai_rank_pending.pop(k, None)
+
 @app.route("/preferences", methods=["GET","POST"])
 @login_required
 def preferences():
@@ -686,12 +695,29 @@ def preferences():
             d=request.form
             cv=con.execute("SELECT extracted_text FROM user_cvs WHERE user_id=?",(session["user_id"],)).fetchone()
             profile_hash=cv_text_fingerprint(cv["extracted_text"]) if cv else None
-            con.execute("""UPDATE user_preferences SET job_titles=?,keywords=?,sectors=?,location=?,modality=?,remote_allowed=?,cv_profile_hash=? WHERE user_id=?""",
-                (clean_profile_list(d.get("job_titles")),clean_profile_list(d.get("keywords")),clean_profile_list(d.get("sectors")),d.get("location"),", ".join(normalize_modalities(d.getlist("modality"))),
-                 1 if d.get("remote_allowed")=="on" else 0,profile_hash,session["user_id"]))
-            flash("Tus preferencias de búsqueda fueron guardadas.")
+            job_titles = clean_profile_list(d.get("job_titles"))
+            keywords = clean_profile_list(d.get("keywords"))
+            sectors = clean_profile_list(d.get("sectors"))
+            location = (d.get("location") or "").strip()
+            modality = ", ".join(normalize_modalities(d.getlist("modality")))
+            remote_allowed = 1 if d.get("remote_allowed")=="on" else 0
+            con.execute("""INSERT INTO user_preferences(user_id,job_titles,keywords,sectors,location,modality,remote_allowed,cv_profile_hash)
+                VALUES(?,?,?,?,?,?,?,?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    job_titles=excluded.job_titles,
+                    keywords=excluded.keywords,
+                    sectors=excluded.sectors,
+                    location=excluded.location,
+                    modality=excluded.modality,
+                    remote_allowed=excluded.remote_allowed,
+                    cv_profile_hash=excluded.cv_profile_hash""",
+                (session["user_id"], job_titles, keywords, sectors, location, modality, remote_allowed, profile_hash))
+            _clear_user_ai_rank_cache(session["user_id"])
+            start_background_refresh(session["user_id"])
+            flash("Tus preferencias de búsqueda fueron guardadas y aplicadas.")
             if d.get("return_to") == "dashboard":
                 return redirect(url_for("dashboard"))
+            return redirect(url_for("preferences"))
         pref=sync_cv_search_profile(con,session["user_id"])
     ollama_model = local_ollama_model()
     return render_template("preferences.html", pref=pref, selected_modalities=normalize_modalities(pref["modality"] if pref else ""), ai_configured=bool(os.environ.get("OPENAI_API_KEY", "").strip() or ollama_model),
@@ -718,19 +744,37 @@ def preferences_from_cv():
 
 
 CV_ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt"}
-CV_SKILLS = [
-    "sql", "power bi", "python", "excel", "power query", "dax", "tableau",
-    "mysql", "postgresql", "sql server", "oracle", "mongodb", "etl",
-    "data analysis", "análisis de datos", "business intelligence",
-    "inteligencia de negocios", "master data", "datos maestros",
-    "data quality", "calidad de datos", "sap", "erp", "azure",
-    "microsoft fabric", "pandas", "numpy", "php", "javascript",
-    "html", "css", "git", "linux", "modelado de datos",
-    "reporting", "kpi", "dashboards", "visualización de datos",
-    "estadística", "estadistica", "finanzas", "recursos humanos",
-    "reclutamiento", "selección", "nomina", "nómina", "contabilidad",
-    "logística", "logistica", "marketing", "ventas", "gestión comercial"
-]
+
+# Structural section aliases only (never tied to any specific profession, career or skill catalog).
+CV_SECTION_HEADINGS = {
+    "summary": {
+        "resumen", "resumen profesional", "perfil profesional", "perfil", "acerca de mi",
+        "sobre mi", "about me", "summary", "professional profile", "objetivo profesional",
+        "objetivo", "perfil profesional / resumen", "extracto",
+    },
+    "experience": {
+        "experiencia", "experiencia laboral", "experiencia profesional", "trayectoria laboral",
+        "trayectoria profesional", "work experience", "employment history", "historial laboral",
+    },
+    "education": {
+        "educacion", "educacion y formacion", "formacion academica", "formacion", "estudios",
+        "estudios realizados", "formacion profesional", "education", "academic background",
+    },
+    "skills": {
+        "habilidades", "habilidades tecnicas", "habilidades blandas", "habilidades y competencias",
+        "herramientas", "competencias", "conocimientos", "skills", "technical skills",
+        "soft skills", "aptitudes", "tecnologias", "stack", "especialidades", "areas de dominio",
+    },
+    "achievements": {
+        "logros", "logros destacados", "achievements", "resultados", "reconocimientos",
+    },
+    "other": {
+        "idiomas", "languages", "referencias", "referencias laborales", "referencia laboral",
+        "certificaciones", "certificaciones y cursos", "cursos", "cursos y certificaciones",
+        "proyectos", "voluntariado", "publicaciones", "contacto", "datos personales",
+    },
+}
+ALL_CV_SECTION_HEADINGS = set().union(*CV_SECTION_HEADINGS.values())
 
 def split_cv_layout_columns(text):
     lines = []
@@ -741,8 +785,21 @@ def split_cv_layout_columns(text):
         "certificaciones y cursos", "referencia laboral", "referencias laborales", "logros destacados",
     }
     def unspace_letters(value):
-        return re.sub(r"(?<!\w)(?:[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][ \t]){1,}[A-Za-zÁÉÍÓÚÜÑáéíóúüñ](?!\w)",
-                      lambda match: re.sub(r"\s+", "", match.group(0)), value)
+        s = re.sub(r"(?<!\w)(?:[A-Za-zÁÉÍÓÚÜÑáéíóúüñ][ \t]){1,}[A-Za-zÁÉÍÓÚÜÑáéíóúüñ](?!\w)",
+                   lambda match: re.sub(r"\s+", "", match.group(0)), value)
+        # Fix partial kerning splits in uppercase words like "INFORM ÁT I CO S" -> "INFORMÁTICOS"
+        s = re.sub(
+            r"\b([A-ZÁÉÍÓÚÜÑ]{2,})(?:[ \t]+([A-ZÁÉÍÓÚÜÑ]{1,2})){2,}\b",
+            lambda m: re.sub(r"[ \t]+", "", m.group(0)),
+            s,
+        )
+        # Also normalize Canva/Illustrator kerning splits on headings (e.g. "ES TU D IO S" -> "ESTUDIOS")
+        collapsed_no_spaces = re.sub(r"\s+", "", fold_text(s)).strip(": -")
+        if collapsed_no_spaces in {re.sub(r"\s+", "", h) for h in ALL_CV_SECTION_HEADINGS}:
+            for heading in ALL_CV_SECTION_HEADINGS:
+                if re.sub(r"\s+", "", heading) == collapsed_no_spaces:
+                    return heading.upper()
+        return s
     raw_lines = (text or "").splitlines()
     # pypdf's layout mode aligns two columns at a recurring x-position using a
     # long whitespace gutter. Find that page-specific gutter, then read the
@@ -781,7 +838,7 @@ def split_cv_layout_columns(text):
     return "\n".join(left_column + right_column)
 
 def cv_text_fingerprint(text):
-    return hashlib.sha256(("cv-parser-v3\0" + (text or "")).encode("utf-8", errors="ignore")).hexdigest()
+    return hashlib.sha256(("cv-parser-v5\0" + (text or "")).encode("utf-8", errors="ignore")).hexdigest()
 
 def extract_cv_text(path, extension):
     if extension == ".pdf":
@@ -793,109 +850,557 @@ def extract_cv_text(path, extension):
         if Document is None:
             raise ValueError("Falta instalar python-docx para leer DOCX.")
         doc = Document(str(path))
-        return "\n".join(p.text for p in doc.paragraphs)
+        parts = [p.text for p in doc.paragraphs if p.text and p.text.strip()]
+        # Many modern Word CV templates place contact details, skills or experience inside tables.
+        for table in doc.tables:
+            for row in table.rows:
+                cells = [re.sub(r"\s+", " ", cell.text or "").strip() for cell in row.cells]
+                seen = []
+                for cell in cells:
+                    if cell and (not seen or seen[-1] != cell):
+                        seen.append(cell)
+                if seen:
+                    parts.append(" | ".join(seen))
+        return "\n".join(parts)
     return path.read_text(encoding="utf-8", errors="ignore")
 
-def detect_cv_skills(text):
-    lower = re.sub(r"\s+", " ", fold_text(split_cv_layout_columns(text)))
-    return sorted({skill for skill in CV_SKILLS if re.sub(r"\s+", " ", fold_text(skill)) in lower})
+_MONTH_PATTERN = r"(?:ene(?:ro)?|feb(?:rero)?|mar(?:zo)?|abr(?:il)?|may(?:o)?|jun(?:io)?|jul(?:io)?|ago(?:sto)?|sep(?:tiembre)?|set(?:iembre)?|oct(?:ubre)?|nov(?:iembre)?|dic(?:iembre)?|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
 
-CV_ROLE_SECTORS = {
-    "Analista de Datos": ("analista de datos", "data analyst", "data analytics"),
-    "Analista BI": ("analista bi", "business intelligence", "inteligencia de negocios", "power bi analyst"),
-    "Ingeniería de Datos": ("ingeniero de datos", "data engineer", "analytics engineer"),
-    "Desarrollo de Software": ("desarrollador", "developer", "software engineer", "programador"),
-    "Recursos Humanos": ("recursos humanos", "human resources", "reclutador", "recruiter", "selección de personal"),
-    "Finanzas y Contabilidad": ("contador", "contabilidad", "accountant", "analista financiero", "finanzas"),
-    "Marketing y Ventas": ("marketing", "vendedor", "ventas", "comercial", "sales"),
-    "Logística": ("logística", "logistica", "supply chain", "cadena de suministro"),
-    "Administración": ("administrativo", "administración", "administracion", "asistente administrativo"),
+def _is_date_or_period_text(value):
+    """Reject date ranges, month-year labels or employment durations from roles/keywords/sectors."""
+    s = fold_text(value or "").strip()
+    if not s:
+        return True
+    if re.search(rf"\b{_MONTH_PATTERN}\b.*\b(?:19|20)\d{{2}}\b", s, re.I):
+        return True
+    if re.search(r"\b(?:19|20)\d{2}\s*[-–—/a]\s*(?:(?:19|20)\d{2}|actualidad|presente|present|hoy)\b", s, re.I):
+        return True
+    if re.fullmatch(r"(?:19|20)\d{2}", s):
+        return True
+    if re.fullmatch(r"\d+\s*(?:a[nñ]os?|meses?|years?|months?)(?:\s*y\s*\d+\s*meses?)?", s, re.I):
+        return True
+    return False
+
+_COURSE_PLATFORMS = {
+    "udemy", "coursera", "platzi", "edx", "domestika", "coderhouse",
+    "linkedin learning", "crehana", "datacamp", "khan academy", "udacity",
 }
+_CONNECTOR_WORDS = {
+    "de", "del", "la", "el", "los", "las", "en", "y", "e", "o", "u", "a", "al",
+    "con", "para", "por", "sin", "sobre", "of", "in", "and", "or", "for", "to", "with", "vs", "vs.",
+}
+_PRESERVE_ACRONYMS = {
+    "bi", "it", "ti", "qa", "sql", "kpi", "kpis", "ats", "rrhh", "sap", "erp",
+    "crm", "ux", "ui", "api", "aws", "gcp", "seo", "sem", "ia", "ai", "ml",
+    "dax", "etl", "b2b", "b2c", "hse", "iso", "bpm", "roi", "pos", "tps",
+}
+_PY_LOCATION_WORDS = {
+    "paraguay", "asuncion", "central", "itaugua", "san lorenzo", "luque", "lambare",
+    "fernando de la mora", "mariano roque alonso", "nemby", "villa elisa", "capiata",
+    "aregua", "ypacarai", "limpio", "san antonio", "villeta", "ciudad del este",
+    "encarnacion", "pedro juan caballero", "caacupe", "coronel oviedo", "villarrica",
+    "concepcion", "pilar", "san bernardino", "hernandarias", "presidente franco",
+    "minga guazu", "alto parana", "itapua", "cordillera", "caaguazu", "guaira",
+    "amambay", "san pedro", "paraguari", "misiones", "neembucu", "boqueron",
+}
+
+def _smart_title_case(value):
+    """Convert ALL-CAPS headings to clean Title Case while preserving acronyms and connectors."""
+    text = re.sub(r"\s+", " ", (value or "")).strip()
+    if not text:
+        return ""
+    letters = [c for c in text if c.isalpha()]
+    if not letters or sum(1 for c in letters if c.isupper()) / len(letters) < 0.75:
+        return text
+    words = text.split(" ")
+    out = []
+    for idx, w in enumerate(words):
+        bare = w.strip(".,;:-/()").lower()
+        if bare in _PRESERVE_ACRONYMS:
+            out.append(w.upper())
+        elif idx > 0 and bare in _CONNECTOR_WORDS:
+            out.append(w.lower())
+        else:
+            out.append(w[:1].upper() + w[1:].lower())
+    return " ".join(out)
+
+def _looks_like_location(value):
+    s = fold_text(value or "").strip(" ,.-|·")
+    if not s:
+        return False
+    parts = [p.strip() for p in re.split(r"\s*[-–—,|/]\s*", s) if p.strip()]
+    if parts and all(p in _PY_LOCATION_WORDS for p in parts):
+        return True
+    return s in _PY_LOCATION_WORDS
+
+def _split_outside_parens(text, pattern=r"\s*[,;|•·]\s*"):
+    """Split text by delimiter pattern only when outside (...) so parenthesized notes stay intact."""
+    parts = []
+    buf = []
+    depth = 0
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "(":
+            depth += 1
+            buf.append(ch)
+            i += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+            buf.append(ch)
+            i += 1
+        elif depth == 0:
+            m = re.match(pattern, text[i:])
+            if m and m.group(0):
+                parts.append("".join(buf))
+                buf = []
+                i += len(m.group(0))
+            else:
+                buf.append(ch)
+                i += 1
+        else:
+            buf.append(ch)
+            i += 1
+    if buf:
+        parts.append("".join(buf))
+    return parts
+
+def _clean_skill_token(raw):
+    item = re.sub(r"\s+", " ", (raw or "")).strip(" .:-•·;,")
+    # Remove unbalanced trailing/leading parentheses
+    if item.count("(") > item.count(")"):
+        item = re.sub(r"\([^)]*$", "", item).strip(" .:-•·;,")
+    elif item.count(")") > item.count("("):
+        item = item.replace(")", "").strip(" .:-•·;,")
+    return item
+
+_GENERIC_SINGLE_WORDS = {
+    "gestion", "manejo", "control", "analisis", "desarrollo", "seguimiento",
+    "evaluacion", "elaboracion", "planificacion", "coordinacion", "optimizacion",
+    "organizacion", "procesamiento", "soporte", "atencion", "avanzado", "avanzada",
+    "intermedio", "intermedia", "basico", "basica", "experiencia", "conocimiento",
+    "conocimientos", "habilidades", "herramientas", "procesos", "proyectos", "tareas",
+}
+_SECOND_WORD_MODIFIERS = {
+    "avanzado", "avanzada", "intermedio", "intermedia", "basico", "basica",
+    "senior", "junior", "bi", "query", "marketing", "spend", "office", "studio",
+    "server", "cloud", "analytics", "platform", "intelligence", "analitico",
+    "analitica", "comercial", "presupuestaria", "presupuestario", "digital",
+    "web", "hospitalaria", "intensivos", "auxilios", "primaria", "tecnico",
+    "tecnica", "financiero", "financiera", "operativo", "operativa", "laboral",
+    "contable", "tributario", "tributaria", "juridico", "juridica", "clinico", "clinica",
+}
+
+def _extract_summary_skill_anchors(text):
+    """Extract comma/'y'-separated skill & tool phrases from Resumen/Perfil clauses (100% profession-agnostic)."""
+    lines = [line.strip() for line in split_cv_layout_columns(text).splitlines() if line.strip()]
+    summary_headings = CV_SECTION_HEADINGS["summary"]
+    stop_headings = ALL_CV_SECTION_HEADINGS - summary_headings
+    in_summary = False
+    summary_lines = []
+    for line in lines:
+        norm = fold_text(line).strip(": -•·")
+        if norm in summary_headings:
+            in_summary = True
+            continue
+        if in_summary:
+            if norm in stop_headings:
+                break
+            summary_lines.append(line)
+    if not summary_lines:
+        return []
+    paragraph = " ".join(summary_lines)
+    anchors = []
+    # Match generic Spanish/English enumeration clauses in professional summaries
+    clause_patterns = [
+        r"(?:experiencia\s+en|manejo\s+(?:avanzado\s+)?de|dominio\s+de|conocimientos?\s+(?:en|de)|especializad[oa]\s+en|herramientas?\s+como|orientad[oa]\s+al?|skilled\s+in|proficient\s+in|experience\s+(?:in|with))\s+([^.;]+)",
+    ]
+    for pat in clause_patterns:
+        for match in re.finditer(pat, paragraph, flags=re.I):
+            clause = match.group(1)
+            # Split on commas and ' y ' / ' e ' / ' and '
+            for piece in re.split(r"\s*(?:,|\s+y\s+|\s+e\s+|\s+and\s+)\s*", clause, flags=re.I):
+                cleaned = _clean_skill_token(re.sub(r"^(?:el|la|los|las|de|del|en|al|a\s+la|un|una)\s+", "", piece.strip(), flags=re.I))
+                folded = fold_text(cleaned)
+                if (
+                    2 <= len(cleaned) <= 45
+                    and len(cleaned.split()) <= 4
+                    and not _is_date_or_period_text(cleaned)
+                    and folded not in _COURSE_PLATFORMS
+                    and folded not in _GENERIC_SINGLE_WORDS
+                    and not re.match(r"^(?:para|mediante|con|como|hacia|sobre)\b", folded)
+                ):
+                    # Capitalize first letter cleanly if lowercase from mid-sentence
+                    if cleaned and cleaned[0].islower():
+                        cleaned = cleaned[0].upper() + cleaned[1:]
+                    anchors.append(cleaned)
+    seen = {}
+    for a in anchors:
+        k = fold_text(a)
+        if k not in seen:
+            seen[k] = a
+    return list(seen.values())
+
+def _split_concatenated_skill_chips(line, anchors):
+    """Split a PDF skills row where visual chips were extracted with single spaces (e.g. 'Power BI SQL Power Query')."""
+    text = re.sub(r"\s+", " ", line).strip(" .:-•·")
+    if not text:
+        return []
+    # Keep short intact phrases like "Excel Avanzado" or "Gestión Presupuestaria" whole
+    text_words = text.split()
+    if len(text_words) == 2 and fold_text(text_words[1]) in _SECOND_WORD_MODIFIERS:
+        return [text]
+    if len(text_words) <= 4 and any(w.lower() in _CONNECTOR_WORDS for w in text_words[1:-1]):
+        # Single prepositional phrase like "Gestión de Bases de Datos" or "Análisis de Descuentos"
+        cap_after_noun = sum(
+            1 for idx in range(1, len(text_words))
+            if text_words[idx][:1].isupper() and text_words[idx - 1].lower() not in _CONNECTOR_WORDS
+        )
+        if cap_after_noun == 0:
+            return [text]
+
+    # Peel off exact anchors already confirmed in the CV summary/body (skip 1-word anchors if they'd leave a stray modifier)
+    remaining = text
+    found = []
+    for anchor in sorted(anchors, key=len, reverse=True):
+        if len(anchor) < 2:
+            continue
+        pat = re.compile(rf"(?<!\w){re.escape(anchor)}(?!\w)", flags=re.I)
+        if pat.search(remaining):
+            test_rem = pat.sub(" | ", remaining)
+            leftovers = [seg.strip(" |·-•") for seg in test_rem.split("|") if seg.strip(" |·-•")]
+            if any(fold_text(seg) in _SECOND_WORD_MODIFIERS or re.match(r"^(?:de|del|en|y|e|a)\b", fold_text(seg)) for seg in leftovers):
+                continue
+            found.append(anchor)
+            remaining = test_rem
+
+    segments = [seg.strip(" |·-•") for seg in remaining.split("|") if seg.strip(" |·-•")]
+    for seg in segments:
+        words = seg.split()
+        if len(words) == 2:
+            w0_low, w1_low = fold_text(words[0]), fold_text(words[1])
+            if (
+                words[0][:1].isupper()
+                and words[1][:1].isupper()
+                and w1_low not in _SECOND_WORD_MODIFIERS
+                and w0_low not in _GENERIC_SINGLE_WORDS
+                and w0_low not in _CONNECTOR_WORDS
+                and w1_low not in _CONNECTOR_WORDS
+                and not (w0_low == "power" and w1_low in {"bi", "query", "automate", "apps"})
+                and not (w0_low == "trade" and w1_low in {"marketing", "spend"})
+            ):
+                found.extend(words)
+                continue
+            found.append(seg)
+            continue
+        if len(words) <= 3:
+            found.append(seg)
+            continue
+        chunks = []
+        current = [words[0]]
+        for w in words[1:]:
+            prev = current[-1]
+            prev_low = fold_text(prev.strip(".,"))
+            w_low = fold_text(w.strip(".,"))
+            if w_low in _CONNECTOR_WORDS or prev_low in _CONNECTOR_WORDS:
+                current.append(w)
+                continue
+            has_connector = any(fold_text(cw.strip(".,")) in _CONNECTOR_WORDS for cw in current)
+            is_new_cap = w[:1].isupper()
+            if is_new_cap and (has_connector or len(current) >= 2) and w_low not in _SECOND_WORD_MODIFIERS:
+                chunks.append(" ".join(current))
+                current = [w]
+            else:
+                current.append(w)
+        if current:
+            chunks.append(" ".join(current))
+        found.extend(chunks)
+    return found
+
+def _extract_dynamic_cv_skills_section(text):
+    """Extract skills directly from the CV's own sections so ANY profession works with zero fixed catalogs."""
+    lines = [line.strip() for line in split_cv_layout_columns(text).splitlines() if line.strip()]
+    skill_headings = CV_SECTION_HEADINGS["skills"]
+    stop_headings = ALL_CV_SECTION_HEADINGS - skill_headings
+    anchors = _extract_summary_skill_anchors(text)
+    in_section = False
+    raw_items = []
+
+    def add_token(candidate):
+        item = _clean_skill_token(candidate)
+        norm_item = fold_text(item)
+        if (
+            2 <= len(item) <= 50
+            and len(item.split()) <= 5
+            and not re.fullmatch(r"[\d\s.%/-]+", item)
+            and not _is_date_or_period_text(item)
+            and norm_item not in _COURSE_PLATFORMS
+            and not _looks_like_location(item)
+        ):
+            raw_items.append(item)
+
+    def collect_skill_tokens(fragment):
+        if re.search(r"@|https?://|linkedin\.com|\+?\d[\d\s().-]{7,}\d", fragment, re.I):
+            return
+        cleaned = re.sub(r"^[•·▪▸\-–—*]\s*", "", fragment).strip()
+        # Strip leading category labels like "Herramientas: Power BI, SQL"
+        cat_match = re.match(r"^([^:]{2,30}):\s*(.+)$", cleaned)
+        if cat_match and len(cat_match.group(1).split()) <= 4:
+            cleaned = cat_match.group(2).strip()
+        has_explicit_delimiters = bool(re.search(r"[,;|•·]|\s{2,}", cleaned))
+        for piece in _split_outside_parens(cleaned, r"\s*(?:\s{2,}|[,;|•·])\s*"):
+            piece = piece.strip()
+            if not piece:
+                continue
+            words = piece.split()
+            if not has_explicit_delimiters and len(words) >= 2:
+                for sub in _split_concatenated_skill_chips(piece, anchors):
+                    add_token(sub)
+            else:
+                add_token(piece)
+
+    for line in lines:
+        norm = fold_text(line).strip(": -•·")
+        if norm in skill_headings:
+            in_section = True
+            continue
+        inline_match = re.match(r"^([^:|]{3,40})\s*[:|]\s*(.+)$", line)
+        if inline_match and fold_text(inline_match.group(1)).strip(": -•·") in skill_headings:
+            in_section = True
+            collect_skill_tokens(inline_match.group(2))
+            continue
+        if in_section:
+            if norm in stop_headings:
+                in_section = False
+                continue
+            collect_skill_tokens(line)
+            if len(raw_items) >= 45:
+                break
+
+    # Also append summary anchors not yet captured so key tools from Resumen are never missed
+    for anchor in anchors:
+        add_token(anchor)
+
+    seen = {}
+    for item in raw_items:
+        key = fold_text(item)
+        if key not in seen:
+            seen[key] = item
+    return list(seen.values())
+
+def detect_cv_skills(text):
+    """100% dynamic skill extraction grounded solely in the uploaded CV text."""
+    normalized_text = split_cv_layout_columns(text)
+    return _extract_dynamic_cv_skills_section(normalized_text)[:40]
 
 def suggest_cv_search_profile(text, skills=None):
     profile = build_cv_profile(text, skills)
     return profile["roles"], profile["keywords"], profile["sectors"]
 
-CV_ROLE_LABELS = {
-    "analista de datos": ("Analista de Datos", "Datos y BI"), "data analyst": ("Data Analyst", "Datos y BI"),
-    "analista bi": ("Analista BI", "Datos y BI"), "business intelligence analyst": ("Business Intelligence Analyst", "Datos y BI"),
-    "analista sql": ("Analista SQL", "Datos y BI"), "sql analyst": ("SQL Analyst", "Datos y BI"),
-    "accountant": ("Accountant", "Finanzas y contabilidad"), "contador": ("Contador/a", "Finanzas y contabilidad"),
-    "analista financiero": ("Analista Financiero/a", "Finanzas y contabilidad"), "financial analyst": ("Financial Analyst", "Finanzas y contabilidad"),
-    "recursos humanos": ("Recursos Humanos", "Recursos Humanos"), "recruiter": ("Recruiter", "Recursos Humanos"),
-    "docente": ("Docente", "Educación"), "teacher": ("Teacher", "Educación"), "profesor": ("Profesor/a", "Educación"),
-    "enfermero": ("Enfermero/a", "Salud"), "nurse": ("Nurse", "Salud"), "médico": ("Médico/a", "Salud"),
-    "desarrollador": ("Desarrollador/a de Software", "Tecnología"), "software engineer": ("Software Engineer", "Tecnología"),
-    "diseñador": ("Diseñador/a", "Diseño"), "designer": ("Designer", "Diseño"),
-    "auxiliar contable": ("Auxiliar Contable", "Finanzas y contabilidad"),
-    "asistente administrativo": ("Asistente Administrativo/a", "Administración"), "administrative assistant": ("Administrative Assistant", "Administración"),
-    "customer service": ("Customer Service", "Atención al cliente"), "atención al cliente": ("Atención al Cliente", "Atención al cliente"),
-    "coordinador": ("Coordinador/a", "Operaciones"), "coordinator": ("Coordinator", "Operaciones"),
-    "consultor": ("Consultor/a", "Consultoría"), "consultant": ("Consultant", "Consultoría"),
-    "abogado": ("Abogado/a", "Legal"), "lawyer": ("Lawyer", "Legal"), "recepcionista": ("Recepcionista", "Administración"),
-    "trade marketing analyst": ("Trade Marketing Analyst", "Marketing"), "marketing analyst": ("Marketing Analyst", "Marketing"),
-    "sales analyst": ("Sales Analyst", "Comercial"), "vendedor": ("Vendedor/a", "Comercial"),
-    "project manager": ("Project Manager", "Gestión de proyectos"), "gerente de proyectos": ("Gerente de Proyectos", "Gestión de proyectos"),
-}
+def _clean_role_candidate(line):
+    """Strip date ranges and trailing company separators to obtain a clean role title from an experience line."""
+    text = re.sub(r"\s+", " ", (line or "")).strip(" •·▪▸-–—*\t|")
+    # Remove trailing date ranges like "(2021 - Actualidad)" or "2020 - 2023" or "ene 2021 - dic 2023"
+    text = re.sub(
+        r"\s*(?:\(|\[)?\b(?:(?:ene|feb|mar|abr|may|jun|jul|ago|sep|oct|nov|dic)[a-z]*\.?\s*)?(?:19|20)\d{2}\s*(?:[-–—/]|a|al|to)\s*(?:actualidad|presente|present|hoy|(?:(?:ene|feb|mar|abr|may|jun|jul|ago|sep|oct|nov|dic)[a-z]*\.?\s*)?(?:19|20)\d{2})(?:\)|\])?\s*$",
+        "", text, flags=re.I,
+    ).strip(" -–—|,;·")
+    # Remove standalone duration suffixes like "(3 años)" or "2 años y 4 meses"
+    text = re.sub(r"\s*(?:\()?\b\d+\s*(?:a[nñ]os?|meses?|years?|months?)\b(?:\s*y\s*\d+\s*meses?)?(?:\))?\s*$", "", text, flags=re.I).strip(" -–—|,;·")
+    # If formatted as "Cargo - Empresa" or "Cargo | Empresa", keep the role side
+    for sep in (" - ", " – ", " — ", " | "):
+        if sep in text:
+            left = text.split(sep, 1)[0].strip()
+            if 3 <= len(left) <= 75:
+                text = left
+                break
+    return text.strip(" -–—|,;·:")
+
+def _derive_dynamic_sectors_from_cv(roles, education, summary_anchors=None, excluded_names=None):
+    """Derive broad area/sector labels directly from the CV's own roles, education and summary, with no fixed profession catalog."""
+    sectors = []
+    excluded = {fold_text(x) for x in (excluded_names or []) if x}
+    strip_prefixes = re.compile(
+        r"^(?:licenciatura|licenciado|licenciada|lic\.|ingenier[ií]a|ingeniero|ingeniera|ing\.|"
+        r"tecnicatura|t[eé]cnico\s+superior|t[eé]cnica\s+superior|t[eé]cnico|t[eé]cnica|"
+        r"profesorado|bachillerato(?:\s+t[eé]cnico)?|maestr[ií]a|posgrado|especializaci[oó]n|"
+        r"diplomado|doctorado|carrera|t[ií]tulo|curso)\s+(?:en|de)\s+",
+        re.I,
+    )
+    def add_sector(val):
+        cleaned = _smart_title_case((val or "").strip(" .,-:"))
+        key = fold_text(cleaned)
+        if (
+            3 <= len(cleaned) <= 55
+            and key not in excluded
+            and not _looks_like_location(cleaned)
+            and not _is_date_or_period_text(cleaned)
+            and key not in {fold_text(s) for s in sectors}
+        ):
+            sectors.append(cleaned)
+
+    if education:
+        first_edu = education.split(" · ")[0].split(" - ")[0].strip()
+        field = strip_prefixes.sub("", first_edu).strip(" .,-:")
+        add_sector(field)
+
+    # Prefer broad domain phrases explicitly mentioned in the CV summary (e.g. "Business Intelligence", "Análisis Comercial", "Trade Marketing")
+    for anchor in (summary_anchors or [])[:4]:
+        if len(anchor.split()) >= 2:
+            add_sector(anchor)
+        if len(sectors) >= 4:
+            return sectors[:4]
+
+    for role in roles[:4]:
+        cleaned = re.sub(
+            r"^(?:analista|asistente|auxiliar(?:\s+administrativ[oa])?|especialista|coordinador[a]?|encargad[oa]|jefe|jefa|"
+            r"gerente|director[a]?|supervisor[a]?|t[eé]cnic[oa]|consultor[a]?|asesor[a]?|ejecutiv[oa]|"
+            r"operador[a]?|instructor[a]?|senior|junior|sr\.?|jr\.?)\s+(?:de|en|del|de\s+la)\s+",
+            "", role, flags=re.I,
+        ).strip(" .,-:")
+        cleaned = re.sub(r"\s+(?:analyst|specialist|manager|coordinator|assistant|engineer|developer|lead)$", "", cleaned, flags=re.I).strip(" .,-:")
+        add_sector(cleaned)
+        if len(sectors) >= 4:
+            break
+    return sectors[:4]
 
 def build_cv_profile(text, skills=None):
-    lines = [repair_cv_word_spacing(re.sub(r"\s+", " ", line).strip(" |·-\t")) for line in split_cv_layout_columns(text).splitlines() if line.strip()]
-    normalized = re.sub(r"\s+", " ", fold_text("\n".join(lines)))
-    roles, sectors = [], []
-    # Prefer job-title fragments in the heading area; fall back to role evidence
-    # elsewhere in the CV when its headline is absent.
-    for line in lines[:18]:
-        for fragment in re.split(r"\s*[|•·]\s*", line):
-            key = re.sub(r"\s+", " ", fold_text(fragment)).strip(" -")
-            for needle, (label, sector_name) in CV_ROLE_LABELS.items():
-                if needle in key and label not in roles:
-                    roles.append(label)
-                    sectors.append(sector_name)
-    found_skill_set = set(skills if skills is not None else detect_cv_skills(text))
-    for needle, (label, sector_name) in CV_ROLE_LABELS.items():
-        if needle in normalized and label not in roles and len(roles) < 5:
-            roles.append(label)
-            sectors.append(sector_name)
-    roles = list(dict.fromkeys(roles))[:6]
-    sectors = list(dict.fromkeys(sectors))[:5]
-    extracted_skills = sorted(found_skill_set)
-    # Keep skills as actual terms found in this file, never reuse another CV's tags.
-    keywords = list(dict.fromkeys(extracted_skills))
+    """Build a 100% CV-driven search profile (roles, experience roles, skills, education, sectors) for ANY profession."""
+    lines = [
+        repair_cv_word_spacing(re.sub(r"\s+", " ", line).strip(" |·-\t"))
+        for line in split_cv_layout_columns(text).splitlines()
+        if line.strip()
+    ]
+    extracted_skills = list(skills if skills is not None else detect_cv_skills(text))
+    keywords = list(dict.fromkeys(extracted_skills))[:40]
+    summary_anchors = _extract_summary_skill_anchors(text)
+
+    # 1. Dynamic Education extraction directly from the CV's own Education/Formación section
     education = ""
-    degree_markers = ("ingenieria en ", "licenciatura en ", "licenciado en ", "licenciada en ", "lic. en ", "tecnicatura en ", "bachillerato en ", "tecnico superior en ", "tecnica superior en ", "profesorado en ", "carrera de ")
-    for i, line in enumerate(lines):
-        normalized_degree_line = fold_text(line)
-        if len(line) < 90 and not any(phrase in normalized_degree_line for phrase in ("con experiencia", "especializado", "manejo ")) and any(normalized_degree_line.startswith(marker) for marker in degree_markers):
-            pieces = [line]
-            for extra in lines[i + 1:i + 6]:
-                normalized_extra = fold_text(extra)
-                if "universidad" in normalized_extra or "instituto" in normalized_extra or re.search(r"\b(?:19|20)\d{2}\b|finalizada|finalizado|en curso", normalized_extra):
-                    if not any(private in normalized_extra for private in ("whatsapp", "telefono", "linkedin", "email")):
-                        pieces.append(extra)
-            education = " · ".join(pieces)
-            break
-    experience_roles = []
-    exp_start = next((i for i, line in enumerate(lines) if fold_text(line).strip(": -") in {"experiencia laboral", "experiencia", "experiencia profesional", "work experience"}), None)
-    if exp_start is not None:
-        role_words = ("analista", "analyst", "ingenier", "engineer", "desarrollador", "developer", "gerente", "jefe", "asistente", "auxiliar", "encargado", "coordinador", "supervisor", "consultor", "vendedor", "profesor", "docente", "administrativo", "soporte", "qa", "operador", "manager", "director")
-        for line in lines[exp_start + 1:exp_start + 170]:
-            normalized_line = fold_text(line)
-            if normalized_line in {"educacion", "formacion academica", "educacion y formacion"}:
+    edu_start = next((i for i, line in enumerate(lines) if fold_text(line).strip(": -") in CV_SECTION_HEADINGS["education"]), None)
+    if edu_start is not None:
+        edu_pieces = []
+        for line in lines[edu_start + 1:edu_start + 12]:
+            norm = fold_text(line).strip(": -")
+            if norm in ALL_CV_SECTION_HEADINGS:
                 break
-            if len(line) < 6 or len(line) > 120 or line.startswith(("•", "-")):
+            if re.search(r"@|https?://|linkedin\.com", line, re.I) or (
+                re.search(r"(?:\+?\d[\d\s().-]{7,}\d)", line) and not re.search(r"\b(?:19|20)\d{2}\b", line)
+            ):
                 continue
-            if any(word in normalized_line for word in role_words) and line not in experience_roles:
-                experience_roles.append(line)
+            cleaned = line.lstrip("•·▪▸-–—* ").strip()
+            is_only_date = bool(re.fullmatch(rf"(?:{_MONTH_PATTERN}\s*)?(?:19|20)\d{{2}}(?:\s*[-–—/a]\s*(?:(?:{_MONTH_PATTERN}\s*)?(?:19|20)\d{{2}}|actualidad|presente))?", fold_text(cleaned), re.I))
+            if cleaned and len(cleaned) <= 130 and not is_only_date:
+                edu_pieces.append(_smart_title_case(cleaned))
+            if len(edu_pieces) >= 2:
+                break
+        education = " · ".join(edu_pieces)
+
+    # 2. Dynamic Experience roles directly from the CV's own Experience section (no fixed profession list)
+    experience_roles = []
+    employer_lines = set()
+    exp_start = next((i for i, line in enumerate(lines) if fold_text(line).strip(": -") in CV_SECTION_HEADINGS["experience"]), None)
+    if exp_start is not None:
+        stop_after_exp = ALL_CV_SECTION_HEADINGS - CV_SECTION_HEADINGS["experience"]
+        exp_lines = []
+        for line in lines[exp_start + 1:exp_start + 160]:
+            norm = fold_text(line).strip(": -")
+            if norm in stop_after_exp:
+                break
+            exp_lines.append(line)
+
+        def add_exp_role(raw_line):
+            # Split compound role headings like "TRADE MARKETING ANALYST | SALES ANALYST"
+            pieces = re.split(r"\s*[|]\s*", raw_line)
+            for piece in pieces:
+                candidate = _smart_title_case(_clean_role_candidate(piece))
+                if (
+                    3 <= len(candidate) <= 75
+                    and not re.fullmatch(r"[\d\s\-–—/().]+", candidate)
+                    and not _is_date_or_period_text(candidate)
+                    and not _looks_like_location(candidate)
+                    and fold_text(candidate) not in employer_lines
+                    and fold_text(candidate) not in {fold_text(r) for r in experience_roles}
+                ):
+                    experience_roles.append(candidate)
+
+        # Pass A: detect 3-line pattern (Role -> Date range -> Employer/City -> Bullets)
+        date_indices = set()
+        for idx, line in enumerate(exp_lines):
+            if _is_date_or_period_text(line):
+                date_indices.add(idx)
+                if idx + 1 < len(exp_lines) and not exp_lines[idx + 1].startswith(("•", "·", "▪", "▸", "-", "–", "—", "*")):
+                    # The line right after a standalone date range (before bullets) is typically Employer - City
+                    emp = _clean_role_candidate(exp_lines[idx + 1])
+                    employer_lines.add(fold_text(exp_lines[idx + 1]))
+                    if emp:
+                        employer_lines.add(fold_text(emp))
+
+        for idx, line in enumerate(exp_lines):
+            if line.startswith(("•", "·", "▪", "▸", "-", "–", "—", "*")):
+                continue
+            if re.search(r"@|https?://|linkedin\.com", line, re.I):
+                continue
+            if idx in date_indices or fold_text(line) in employer_lines:
+                continue
+            next_is_date = (idx + 1) in date_indices
+            has_date_or_dur = bool(re.search(r"(?:19|20)\d{2}|actualidad|presente|\b\d+\s*(?:a[nñ]os?|meses?)\b", line, re.I))
+            has_separator = any(sep in line for sep in (" - ", " – ", " — ", " | "))
+            next_is_bullet = idx + 1 < len(exp_lines) and exp_lines[idx + 1].startswith(("•", "·", "▪", "▸", "-", "–", "—", "*"))
+            is_short_heading = (4 <= len(line) <= 95 and not line.endswith(".") and len(line.split()) <= 12)
+            if is_short_heading and (next_is_date or has_date_or_dur or (has_separator and not next_is_bullet) or (next_is_bullet and not date_indices)):
+                add_exp_role(line)
             if len(experience_roles) >= 8:
                 break
-    if experience_roles:
-        roles = list(dict.fromkeys(experience_roles[:4] + roles))[:6]
-        if not sectors:
-            sectors = ["Experiencia del CV"]
-    return {"roles": roles, "keywords": keywords[:40], "sectors": sectors, "education": education,
-            "skills": keywords[:40], "experience_roles": experience_roles}
 
-def _ollama_models(timeout=0.8):
+    # 3. Dynamic Headline roles from the top of the CV (lines below candidate name before first section)
+    headline_roles = []
+    ignored_top = ALL_CV_SECTION_HEADINGS | {"curriculum vitae", "curriculum", "cv", "hoja de vida"}
+    for line in lines[1:8]:
+        norm = fold_text(line).strip(": -")
+        if norm in ALL_CV_SECTION_HEADINGS:
+            break
+        if re.search(r"@|https?://|linkedin\.com|\+?\d[\d\s().-]{7,}\d", line, re.I):
+            continue
+        # Skip social handles like "pedro-rolon97" or locations like "Central - Itauguá"
+        if re.fullmatch(r"[a-z0-9._-]{4,35}", line.strip(), re.I) and ("-" in line or "_" in line or any(c.isdigit() for c in line)):
+            continue
+        if _looks_like_location(line):
+            continue
+        if line.endswith(".") or len(line) > 85 or len(line.split()) > 10:
+            continue
+        for fragment in re.split(r"\s*[|•·/]\s*", line):
+            frag = _smart_title_case(fragment.strip(" -–—:"))
+            if (
+                3 <= len(frag) <= 65
+                and fold_text(frag) not in ignored_top
+                and not _looks_like_location(frag)
+                and len(frag.split()) <= 7
+            ):
+                if fold_text(frag) not in {fold_text(r) for r in headline_roles}:
+                    headline_roles.append(frag)
+        if headline_roles:
+            break
+
+    roles = []
+    for candidate in headline_roles[:2] + experience_roles[:6]:
+        if fold_text(candidate) not in {fold_text(r) for r in roles}:
+            roles.append(candidate)
+    roles = roles[:8]
+
+    sectors = _derive_dynamic_sectors_from_cv(roles, education, summary_anchors=summary_anchors, excluded_names=employer_lines)
+    return {
+        "roles": roles,
+        "keywords": keywords,
+        "sectors": sectors,
+        "education": education,
+        "skills": keywords,
+        "experience_roles": experience_roles,
+    }
+
+_ollama_model_cache = {"model": None, "checked_at": 0.0}
+
+def _ollama_models(timeout=2.5):
     """Return installed Ollama model names, or None when the service is unreachable."""
     base_url = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
     try:
@@ -909,12 +1414,24 @@ def _select_ollama_model(models):
     if not models:
         return None
     preferred = os.environ.get("OLLAMA_MODEL", "llama3.1:8b").strip()
-    return next((name for name in models if name == preferred), None) or next(
-        (name for name in models if name.startswith("llama")), None)
+    return (
+        next((name for name in models if name == preferred), None)
+        or next((name for name in models if name.startswith("llama")), None)
+        or models[0]
+    )
 
 def local_ollama_model():
-    """Return an installed local Ollama model, if the local service is available."""
-    return _select_ollama_model(_ollama_models())
+    """Return an installed local Ollama model, keeping a short TTL cache so busy inference never flips to offline."""
+    now = time.monotonic()
+    models = _ollama_models(timeout=2.5)
+    selected = _select_ollama_model(models)
+    if selected:
+        _ollama_model_cache["model"] = selected
+        _ollama_model_cache["checked_at"] = now
+        return selected
+    if _ollama_model_cache["model"] and (now - _ollama_model_cache["checked_at"]) < 300:
+        return _ollama_model_cache["model"]
+    return None
 
 def ensure_local_ollama_service():
     """Start a managed Ollama service only for a BAT-launched session."""
@@ -989,7 +1506,7 @@ def stop_local_ollama_service():
 def enhance_cv_profile_with_ai(text, profile):
     """Use the configured model to derive CV-specific roles, related roles and skills."""
     api_key = os.environ.get("OPENAI_API_KEY", "").strip()
-    local_model = local_ollama_model()
+    local_model = local_ollama_model() or ensure_local_ollama_service()
     if not local_model and not api_key:
         return profile, "No se encontró un modelo de IA. Inicia JobFinder con run_windows.bat con conexión a Internet para preparar Ollama y su modelo local."
     cv_text = split_cv_layout_columns(text)[:18000]
@@ -1009,7 +1526,7 @@ def enhance_cv_profile_with_ai(text, profile):
         "additionalProperties": False,
     }
     payload = {
-        "model": os.environ.get("OPENAI_MODEL", "gpt-6.2-luna"),
+        "model": os.environ.get("OPENAI_MODEL", "gpt-4o-mini"),
         "store": False,
         "instructions": (
             "Actuás como reclutador y analista de CV. Extraé preferencias para vacantes en Paraguay, adaptadas a ESTE documento. "
@@ -1111,7 +1628,6 @@ def analyze_cv_ats(text):
         skill_aliases = {fold_text(alias).strip(": -") for alias in headings["Habilidades"]}
         if section_name == "Experiencia":
             sidebar = False
-            role_words = ("analista", "analyst", "ingenier", "engineer", "desarrollador", "developer", "gerente", "jefe", "asistente", "auxiliar", "encargado", "coordinador", "supervisor", "consultor", "vendedor", "profesor", "docente", "administrativo", "soporte tecnico")
             for line in lines:
                 normalized = fold_text(line).strip(": -")
                 if start is None:
@@ -1122,9 +1638,13 @@ def analyze_cv_ats(text):
                     sidebar = True
                     continue
                 if sidebar:
-                    duration = re.search(r"\b\d+\s*(?:a[nñ]os?|meses?|years?|months?)\b", line, re.I)
-                    role_title = any(word in fold_text(line) for word in role_words) and not line.lstrip().startswith(("•", "-"))
-                    if role_title and (duration or line.upper() == line):
+                    has_period = bool(re.search(r"\b(?:19|20)\d{2}\b|\b\d+\s*(?:a[nñ]os?|meses?|years?|months?)\b", line, re.I))
+                    looks_like_role = (
+                        not line.lstrip().startswith(("•", "-", "*"))
+                        and 4 <= len(line) <= 95
+                        and (has_period or any(sep in line for sep in (" - ", " – ", " | ")))
+                    )
+                    if looks_like_role:
                         sidebar = False
                         collected.append(line)
                     continue
@@ -1158,18 +1678,34 @@ def analyze_cv_ats(text):
     )]
     summary = section_text("Resumen")
     if not summary:
-        # CVs diseñados suelen ubicar el resumen bajo el título sin encabezado.
-        # pypdf layout conserva columnas, pero puede intercalar los renglones.
-        start = next((i for i, line in enumerate(lines[:24]) if "ingeniero en sistemas" in re.sub(r"\s+", " ", fold_text(line)) or
-                      ("experiencia en" in re.sub(r"\s+", " ", fold_text(line)) and "business intelligence" in re.sub(r"\s+", " ", fold_text(line)))), None)
-        if start is not None:
-            summary_lines = []
-            for line in lines[start:24]:
-                normalized = fold_text(line)
-                if re.search(r"@|linkedin|\+?\d[\d .()-]{7,}", line, re.I) or "experiencia laboral" in normalized:
+        # CVs diseñados suelen ubicar un párrafo de resumen bajo el encabezado sin título propio.
+        # Detectar dinámicamente el primer párrafo narrativo antes de las secciones principales.
+        summary_lines = []
+        collecting = False
+        for line in lines[1:24]:
+            normalized = fold_text(line).strip(": -")
+            if normalized in all_headings:
+                break
+            if re.search(r"@|linkedin\.com|https?://|\+?\d[\d .()-]{7,}", line, re.I):
+                if collecting:
                     break
-                summary_lines.append(re.sub(r"\s+", " ", line).strip())
-            summary = " ".join(summary_lines).strip()
+                continue
+            if line.lstrip().startswith(("•", "-", "*")):
+                if collecting:
+                    break
+                continue
+            cleaned_line = re.sub(r"\s+", " ", line).strip()
+            if not collecting:
+                if len(cleaned_line) >= 55 and len(cleaned_line.split()) >= 9:
+                    collecting = True
+                    summary_lines.append(cleaned_line)
+            else:
+                if len(cleaned_line) < 15:
+                    break
+                summary_lines.append(cleaned_line)
+                if len(" ".join(summary_lines)) >= 450:
+                    break
+        summary = " ".join(summary_lines).strip()
     experience = section_text("Experiencia")
     education = section_text("Educación")
     detected_skill_names = detect_cv_skills(content)
@@ -1196,30 +1732,44 @@ def analyze_cv_ats(text):
     dated_experience_example = evidence_excerpt("\n".join(
         line for line in (experience or "").splitlines() if re.search(r"(?:19|20)\d{2}|actualidad|presente", line, re.I)
     ), 3) or "No se detectaron fechas laborales en este CV; no se propone una cronología inventada."
-    measurable_source = "\n".join(part for part in (achievements, experience) if part)
+    measurable_source = "\n".join(part for part in (achievements, experience, summary) if part)
     measurable = bool(re.search(
-        r"\b\d+(?:[.,]\d+)?\s*(?:%|por ciento|horas?|d[ií]as?|clientes?|proyectos?|personas?|registros?|ventas?|sucursales?|usuarios?)\b",
+        r"\b\d+(?:[.,]\d+)?\s*(?:%|por ciento|horas?|d[ií]as?|clientes?|proyectos?|personas?|registros?|ventas?|sucursales?|usuarios?|equipos?|campa[nñ]as?|cubiertos?|unidades?|millones?|mil)\b",
         measurable_source, re.I))
-    impact_evidence = bool(re.search(r"\b(reduj[eo]|aument[óo]|increment[óo]|ahorr[óo]|mejor[óo]|gener[ée]|automatiz[ée]|reduced|increased|saved|improved)\b.{0,100}\b\d+(?:[.,]\d+)?\s*(?:%|horas|d[ií]as|clientes|proyectos|registros)?", content, re.I))
-    summary_heading_present = any(fold_text(line).strip(": -") in {
-        "resumen", "resumen profesional", "perfil profesional", "acerca de mi", "sobre mi", "about me",
-        "summary", "professional profile"
-    } for line in lines)
-    # Inspect the original pypdf layout before column normalization; otherwise
-    # the normalizer hides the very gutter this ATS check must detect.
-    ats_single_column = not any(
-        re.search(r"\S.{3,}\s{8,}\S", line) for line in (text or "").splitlines())
+    action_verbs_found = bool(re.search(
+        r"\b(?:gesti[oó]n|an[aá]lisis|implementaci[oó]n|automatizaci[oó]n|desarrollo|coordinaci[oó]n|elaboraci[oó]n|control|seguimiento|optimizaci[oó]n|evaluaci[oó]n|dise[nñ]o|planificaci[oó]n|"
+        r"lider[eé]|reduj[eo]|aument[oó]|increment[oó]|ahorr[oó]|mejor[oó]|gener[eé]|automatiz[eé]|implement[eé]|cre[eé]|dirig[ií]|ejecut[eé]|gestion[eé]|optimic[eé]|desarroll[eé]|"
+        r"led|managed|built|reduced|increased|saved|improved|designed|developed|automated)\b",
+        measurable_source, re.I))
+    summary_heading_present = any(
+        fold_text(line).strip(": -") in CV_SECTION_HEADINGS["summary"]
+        for line in lines
+    )
+    # Inspect original pypdf layout for a true multi-column sidebar (>= 6 lines sharing the same
+    # vertical column gutter x-position, ignoring right-aligned dates and horizontal skill lists).
+    gutter_positions = []
+    for line in (text or "").splitlines():
+        if re.search(rf"\s{{8,}}(?:{_MONTH_PATTERN}\s+)?(?:19|20)\d{{2}}", line, re.I):
+            continue
+        matches = list(re.finditer(r"\s{8,}", line))
+        # A true 2-column sidebar splits a line into 2 columns with 1 main gutter (not a 5-item skill row).
+        if len(matches) == 1 and line[:matches[0].start()].strip() and line[matches[0].end():].strip():
+            # Bucket x-position in bins of 4 chars to detect vertical alignment
+            gutter_positions.append(matches[0].end() // 4)
+    max_aligned_gutter = Counter(gutter_positions).most_common(1)[0][1] if gutter_positions else 0
+    ats_single_column = max_aligned_gutter < 6
     has_date_ranges = bool(re.search(r"\b(?:19|20)\d{2}\b.{0,32}(?:19|20)\d{2}\b|\b(?:19|20)\d{2}\s*[-–]\s*(?:actual|presente|present|(?:19|20)\d{2})", content, re.I))
     has_employment_duration = bool(re.search(r"\b\d+\s*(?:a[nñ]os?|meses?)\b", experience, re.I))
     readable_employment_period = has_date_ranges or has_employment_duration
     normalized_education = re.sub(r"\s+", " ", fold_text(education))
-    has_education_title = any(token in normalized_education for token in (
-        "ingenieria", "licenciatura", "tecnicatura", "bachillerato", "profesorado", "titulo", "carrera"
-    ))
-    has_education_institution = any(token in normalized_education for token in (
-        "universidad", "instituto", "colegio", "college", "school"
-    ))
-    has_education_status = bool(re.search(r"(?:19|20)\d{2}|en curso|cursando|actual|finalizad[oa]", normalized_education))
+    edu_lines = [l.strip() for l in (education or "").splitlines() if l.strip()]
+    has_education_title = bool(edu_lines and any(len(l.split()) >= 2 for l in edu_lines))
+    has_education_institution = bool(
+        len(edu_lines) >= 2
+        or any(sep in education for sep in (" - ", " – ", " | ", ", "))
+        or re.search(r"\b(?:universidad|instituto|colegio|facultad|escuela|academia|centro|snpp|sinafocal|college|school|university)\b", normalized_education)
+    )
+    has_education_status = bool(re.search(r"(?:19|20)\d{2}|en curso|cursando|actual|finalizad[oa]|egresad[oa]|completad[oa]", normalized_education))
     current_study = re.search(r"\b(?:en curso|cursando)\b", normalized_education)
     estimated_completion = bool(current_study and re.search(r"\b(?:19|20)\d{2}\b", normalized_education[current_study.end():current_study.end() + 50]))
     education_complete = bool(education and has_education_title and has_education_institution and has_education_status
@@ -1262,19 +1812,19 @@ def analyze_cv_ats(text):
         {"name": "Extensión legible", "passed": 250 <= len(content.split()) <= 1100, "points": 15,
          "action": "Revisá que el CV tenga suficiente detalle sin repetir información. Para muchos perfiles, una o dos páginas son fáciles de leer.",
          "example": f"El texto extraído tiene {len(content.split())} palabras. Como referencia, apuntá a unas 250–1.100 palabras y priorizá lo relevante para el puesto."},
-        {"name": "Logros medibles", "passed": measurable, "points": 15, "action": sections[5]["action"], "example": sections[5]["example"]},
+        {"name": "Logros medibles", "passed": measurable, "points": 10, "action": sections[5]["action"], "example": sections[5]["example"]},
         {"name": "Secciones identificables", "passed": sum(bool(section_text(name)) for name in headings) >= 2, "points": 10,
          "action": "Usá encabezados convencionales como Resumen profesional, Experiencia, Educación y Habilidades. Mantené una columna y texto seleccionable.",
          "example": "Encabezados reconocidos en este CV: " + (", ".join(name for name in headings if section_text(name)) or "ninguno claramente identificable." )},
         {"name": "Diseño compatible con ATS", "passed": ats_single_column, "points": 10,
-         "action": "El texto extraído muestra columnas o alineación con espacios. Para postulaciones por ATS, prepará una versión de una columna, sin tablas ni bloques laterales.",
+         "action": "El texto extraído muestra varias líneas en columnas o bloques laterales. Para postulaciones por ATS, prepará una versión de una sola columna sin tablas.",
          "example": "Nombre y contacto\nResumen profesional\nExperiencia\nEducación\nHabilidades"},
         {"name": "Resumen con encabezado", "passed": bool(summary and summary_heading_present), "points": 5,
-         "action": "El resumen aparece sin un título reconocible. Agregá un encabezado claro, por ejemplo “Acerca de mí” o “Resumen profesional”, antes del párrafo.",
+         "action": "El resumen aparece sin un título reconocible. Agregá un encabezado claro, por ejemplo “Resumen profesional” o “Perfil profesional”, antes del párrafo.",
          "example": ("Resumen detectado en este CV:\n" + evidence_excerpt(summary) if summary else summary_example)},
-        {"name": "Logros con impacto cuantificado", "passed": impact_evidence, "points": 10,
-         "action": "Las tareas no demuestran todavía un resultado medible. Reescribí cada viñeta indicando acción, alcance y resultado; no inventes cifras.",
-         "example": achievements_example},
+        {"name": "Verbos de acción y funciones claras", "passed": action_verbs_found, "points": 10,
+         "action": "Describí tus responsabilidades y aportes comenzando cada viñeta con verbos de acción claros (ej.: gestioné, implementé, diseñé, coordiné, automatizé).",
+         "example": experience_example},
         {"name": "Fechas laborales legibles", "passed": readable_employment_period, "points": 5,
          "action": ("El CV ya declara duraciones por empleo; para que un reclutador pueda verificar la cronología, agregá mes/año de inicio y fin o ‘Actualidad’." if has_employment_duration and not has_date_ranges else "Usá fechas consistentes para cada empleo, con mes y año de inicio y fin o ‘Actualidad’. Así se entiende la duración y continuidad laboral."),
          "example": dated_experience_example},
@@ -1286,20 +1836,6 @@ def analyze_cv_ats(text):
     score = min(100, round(100 * sum(check["points"] for check in checks if check["passed"]) / possible_points))
     return {"score": score, "checks": checks, "sections": sections,
             "source_grounded": True, "source_text": content}
-
-def calculate_match(cv_text, vacancy):
-    if not cv_text:
-        return {"score": None, "matched": [], "missing": []}
-    cv_lower = cv_text.lower()
-    job_text = " ".join(str(vacancy.get(k, "") or "") for k in ("title","description","sector","seniority")).lower()
-    job_skills = [skill for skill in CV_SKILLS if skill in job_text]
-    # Give greater weight to skills named in the vacancy; title relevance is a smaller extra signal.
-    if not job_skills:
-        return {"score": 0, "matched": [], "missing": []}
-    matched = [skill for skill in job_skills if skill in cv_lower]
-    missing = [skill for skill in job_skills if skill not in cv_lower]
-    score = round(100 * len(matched) / len(job_skills))
-    return {"score": score, "matched": matched, "missing": missing}
 
 def reported_listing_age_days(text, strict=False):
     """Extract explicit relative posting age in days; never mistake expiry countdowns or generic 'hoy' for a posting date."""
@@ -1644,15 +2180,23 @@ def is_individual_vacancy(title, url):
 @login_required
 def my_cv():
     if request.method == "POST":
+        wants_json = (
+            request.headers.get("X-Requested-With") == "XMLHttpRequest"
+            or "application/json" in request.headers.get("Accept", "")
+        )
+        def fail_upload(message, status=400):
+            if wants_json:
+                return jsonify({"ok": False, "error": message}), status
+            flash(message)
+            return redirect(url_for("my_cv"))
+
         upload = request.files.get("cv_file")
         if not upload or not upload.filename:
-            flash("Seleccioná un CV para cargar.")
-            return redirect(url_for("my_cv"))
+            return fail_upload("Seleccioná un CV (PDF, DOCX o TXT) para cargar.")
         original = secure_filename(upload.filename)
         ext = Path(original).suffix.lower()
         if ext not in CV_ALLOWED_EXTENSIONS:
-            flash("Formato no admitido. Subí PDF, DOCX o TXT.")
-            return redirect(url_for("my_cv"))
+            return fail_upload("Formato no admitido. Subí un archivo PDF, DOCX o TXT.")
         stored = f"{session['user_id']}_{uuid.uuid4().hex}{ext}"
         destination = PRIVATE_UPLOAD_DIR / stored
         upload.save(destination)
@@ -1663,6 +2207,7 @@ def my_cv():
             skills = detect_cv_skills(extracted)
             profile = build_cv_profile(extracted, skills)
             profile, ai_notice = enhance_cv_profile_with_ai(extracted, profile)
+            ats_report = analyze_cv_ats(extracted)
             with db() as con:
                 previous = con.execute("SELECT stored_name FROM user_cvs WHERE user_id=?", (session["user_id"],)).fetchone()
                 con.execute("""INSERT INTO user_cvs(user_id,original_name,stored_name,extracted_text,skills,uploaded_at)
@@ -1670,21 +2215,47 @@ def my_cv():
                     ON CONFLICT(user_id) DO UPDATE SET original_name=excluded.original_name,
                     stored_name=excluded.stored_name, extracted_text=excluded.extracted_text,
                     skills=excluded.skills, uploaded_at=CURRENT_TIMESTAMP""",
-                    (session["user_id"], original, stored, extracted, ", ".join(skills)))
-                con.execute("UPDATE user_preferences SET job_titles=?,keywords=?,sectors=?,cv_profile_hash=? WHERE user_id=?",
-                    (", ".join(profile["roles"]), ", ".join(profile["keywords"]), ", ".join(profile["sectors"]), cv_text_fingerprint(extracted),session["user_id"]))
+                    (session["user_id"], original, stored, extracted, ", ".join(profile.get("skills") or skills)))
+                con.execute("""INSERT INTO user_preferences(user_id,job_titles,keywords,sectors,location,modality,remote_allowed,cv_profile_hash)
+                    VALUES(?,?,?,?,?,?,?,?)
+                    ON CONFLICT(user_id) DO UPDATE SET
+                        job_titles=excluded.job_titles,
+                        keywords=excluded.keywords,
+                        sectors=excluded.sectors,
+                        cv_profile_hash=excluded.cv_profile_hash""",
+                    (session["user_id"], ", ".join(profile["roles"]), ", ".join(profile["keywords"]),
+                     ", ".join(profile["sectors"]), "Paraguay", "", 0, cv_text_fingerprint(extracted)))
+                cur = con.execute("INSERT INTO cv_ats_history(user_id,original_name,score,report_json) VALUES(?,?,?,?)",
+                                  (session["user_id"], original, ats_report["score"], json.dumps(ats_report, ensure_ascii=False)))
+                scan_id = cur.lastrowid
             if previous:
                 old = PRIVATE_UPLOAD_DIR / previous["stored_name"]
                 if old.exists() and old.name != stored:
                     old.unlink()
-            flash("CV escaneado. Actualicé los cargos, habilidades y áreas de búsqueda según este archivo; revisalos en Preferencias.")
+            _clear_user_ai_rank_cache(session["user_id"])
+            start_background_refresh(session["user_id"])
+            flash(f"CV analizado y test ATS completado ({ats_report['score']}/100). Tus preferencias se actualizaron automáticamente.")
             if ai_notice:
                 flash(ai_notice)
+            redirect_target = url_for("my_cv", scan=scan_id)
+            if wants_json:
+                return jsonify({
+                    "ok": True,
+                    "scan_id": scan_id,
+                    "score": ats_report["score"],
+                    "roles_count": len(profile.get("roles") or []),
+                    "skills_count": len(profile.get("keywords") or []),
+                    "passed_count": sum(1 for c in ats_report["checks"] if c["passed"]),
+                    "total_checks": len(ats_report["checks"]),
+                    "redirect_url": redirect_target,
+                    "preferences_url": url_for("preferences"),
+                    "dashboard_url": url_for("dashboard"),
+                })
+            return redirect(redirect_target)
         except Exception as exc:
             if destination.exists():
                 destination.unlink()
-            flash(f"No se pudo analizar el CV: {exc}")
-        return redirect(url_for("my_cv"))
+            return fail_upload(f"No se pudo analizar el CV: {exc}", status=422)
     with db() as con:
         cv = con.execute("SELECT original_name,stored_name,skills,uploaded_at,extracted_text FROM user_cvs WHERE user_id=?", (session["user_id"],)).fetchone()
         cv_profile = build_cv_profile(cv["extracted_text"]) if cv else None
@@ -1970,7 +2541,7 @@ def rank_vacancies_with_ai(pref, vacancies, model, search_query=""):
                 if not api_key:
                     return result
                 response = requests.post("https://api.openai.com/v1/responses", json={
-                    "model": os.environ.get("OPENAI_MODEL", "gpt-6.2-luna"), "store": False,
+                    "model": os.environ.get("OPENAI_MODEL", "gpt-4o-mini"), "store": False,
                     "instructions": "Actuás como reclutador en Paraguay. Evaluá con rigor usando funciones, habilidades demostradas y ubicación. No inventes coincidencias. Respondé solo según el esquema.",
                     "input": prompt, "text": {"format": {"type": "json_schema", "name": "vacancy_matches", "strict": True, "schema": schema}},
                     "max_output_tokens": 700,
@@ -2071,7 +2642,7 @@ def dashboard():
             (pref[field] or "").strip() for field in ("job_titles", "keywords")
         ))
         preferred_modalities = normalize_modalities(pref["modality"] if pref else "")
-    if refresh_due(last_refresh) or user_refresh_due(session.get("user_id")):
+    if has_search_profile and (refresh_due(last_refresh) or user_refresh_due(session.get("user_id"))):
         start_background_refresh(session.get("user_id"))
     last_refresh, refresh_summary = get_refresh_state()
     refresh_running = refresh_lock.locked()
@@ -2115,7 +2686,8 @@ def dashboard():
             # Keep the main feed focused on new opportunities. Once a user moves
             # a vacancy past "Para postular", it stays in Mis postulaciones.
             vacancies = [v for v in vacancies if v["personal_status"] in (None, "Para postular")]
-        if not has_search_profile:
+        has_explicit_search = bool(q or sector or city or modality)
+        if not has_search_profile and not has_explicit_search:
             vacancies = []
         # Token search ignores accents and requires every word to match somewhere in
         # the listing, so queries like "analista datos" work across title + details.
@@ -2125,7 +2697,7 @@ def dashboard():
             return "".join(ch for ch in value if not unicodedata.combining(ch))
         requested_roles = [role.strip() for role in (pref["job_titles"] or "").split(",") if role.strip()] if pref else []
         preferred_skills = [normalized(term.strip()) for term in (pref["keywords"] or "").split(",")
-                            if len(normalized(term.strip())) >= 4] if pref else []
+                            if len(normalized(term.strip())) >= 3] if pref else []
         profile_stop_words = {"de", "del", "la", "las", "el", "los", "en", "y", "para", "con", "por", "a", "un", "una", "the", "and", "of", "in", "for"}
         def aggregate_matches_profile(row):
             haystack = normalized(" ".join(str(row[key] or "") for key in ("title", "description", "source_url", "application_url")))
@@ -2144,7 +2716,7 @@ def dashboard():
                     return True
             skill_hits = [skill for skill in set(preferred_skills) if len(skill) >= 5 and skill in haystack]
             return len(skill_hits) >= 2 or any(len(skill) >= 12 for skill in skill_hits)
-        if view_mode == "aggregate":
+        if view_mode == "aggregate" and not has_explicit_search:
             vacancies = [v for v in vacancies if aggregate_matches_profile(v)]
         tokens = [normalized(part) for part in q.split() if part]
         if tokens:
@@ -2162,9 +2734,6 @@ def dashboard():
         role_match_scores = {}
         vacancy_skill_hits = {}
         if (requested_roles or preferred_skills) and vacancies and view_mode == "individual":
-            # Title-first dynamic matching: evaluate requested roles strictly against
-            # the vacancy TITLE (with bilingual normalization & function compatibility),
-            # and allow distinctive/technical skills to surface transferable roles.
             all_skills = [term.strip() for term in (pref["keywords"] or "").split(",") if term.strip()] if pref else []
             req_groups = set()
             req_specialties = set()
@@ -2182,9 +2751,6 @@ def dashboard():
                 title_skill_hits = count_distinctive_skill_hits(all_skills, title_text)
                 skill_hits = len(distinctive_hits)
                 vacancy_skill_hits[vacancy["id"]] = skill_hits
-                # If the title has a conflicting primary function (e.g., Vendedor / Operativo /
-                # Mantenimiento / Software Engineer for an Analista de Datos profile) and no
-                # specialty overlap, a single shared tool like "Python" must not pull it in.
                 title_tokens = _canonical_role_tokens(title_text)
                 title_groups = _token_function_groups(title_tokens)
                 has_specialty_overlap = bool(req_specialties and (title_tokens & req_specialties))
@@ -2192,34 +2758,46 @@ def dashboard():
                     req_groups and title_groups and not (req_groups & title_groups)
                     and not has_specialty_overlap
                 )
-                if title_role_score >= 50:
+                if title_role_score >= 45:
                     skill_bonus = min(15, skill_hits * 5)
                     relevance = min(100, title_role_score + skill_bonus)
                     role_match_scores[vacancy["id"]] = relevance
                     scored_vacancies.append(vacancy)
-                elif not conflicting_function and (len(title_skill_hits) >= 1 or skill_hits >= 2):
-                    # Transferable / skill-backed opportunity: scored lower than an exact role title match.
-                    skill_score = min(72, 42 + len(title_skill_hits) * 14 + skill_hits * 8)
+                elif not conflicting_function and (len(title_skill_hits) >= 1 or skill_hits >= 1):
+                    skill_score = min(72, 40 + len(title_skill_hits) * 14 + skill_hits * 8)
                     role_match_scores[vacancy["id"]] = skill_score
                     scored_vacancies.append(vacancy)
-            vacancies = scored_vacancies
-        if preferred_modalities and view_mode == "individual":
-            vacancies = [v for v in vacancies if matches_preferred_modalities(
-                v["modality"], f"{v['title'] or ''} {v['description'] or ''}", preferred_modalities)]
+            # Never discard explicit user search results; when browsing default feed,
+            # prefer matched vacancies and fall back to catalog if strict filter emptied it.
+            if not has_explicit_search and scored_vacancies:
+                vacancies = scored_vacancies
+        if preferred_modalities and not modality and not has_explicit_search and view_mode == "individual":
+            filtered_mod = [v for v in vacancies if (
+                not (v["modality"] or "").strip()
+                or fold_text(v["modality"]).strip() in ("no informada", "no informado", "a convenir", "varias modalidades")
+                or matches_preferred_modalities(v["modality"], f"{v['title'] or ''} {v['description'] or ''}", preferred_modalities)
+            )]
+            if filtered_mod:
+                vacancies = filtered_mod
         if modality and view_mode == "individual":
             wanted = normalized(modality)
-            vacancies = [v for v in vacancies if wanted in normalized(v["modality"])]
+            stem = "remot" if wanted.startswith("remot") else ("hibrid" if wanted.startswith("hibrid") else wanted)
+            vacancies = [v for v in vacancies if stem in normalized(f"{v['modality'] or ''} {v['title'] or ''}")]
         if city and view_mode == "individual":
             wanted_city = normalized(city)
             vacancies = [v for v in vacancies if wanted_city in normalized(v["location"])]
         recency_days = {"7days": 7, "14days": 14, "28days": 28}.get(recency, 28)
         cutoff = today - timedelta(days=recency_days - 1)
         if view_mode == "individual":
-            vacancies = [v for v in vacancies if (
-                (parse_public_date(v["published_date"]) and
-                 cutoff <= parse_public_date(v["published_date"]) <= today and v["last_verified_at"])
-                or ("source-active-feed" in str(v.get("discovery_queries") or "") and v["last_verified_at"])
-            )]
+            def is_within_recency(v):
+                pub = parse_public_date(v["published_date"])
+                if pub:
+                    return cutoff <= pub <= today
+                disc = parse_public_date(str(v.get("discovered_at") or "")[:10])
+                if disc:
+                    return cutoff <= disc <= today
+                return bool("source-active-feed" in str(v.get("discovery_queries") or ""))
+            vacancies = [v for v in vacancies if is_within_recency(v)]
         # Oculta avisos vencidos incluso cuando todavía conservan estado "Nueva".
         if view_mode == "individual":
             vacancies = [v for v in vacancies if not v["expiry_date"] or
@@ -2265,7 +2843,7 @@ def dashboard():
                     deduped[dedup_key] = item
             enriched = list(deduped.values())
         if view_mode == "individual":
-            if ai_search_available and has_search_profile:
+            if ai_search_available and has_search_profile and enriched:
                 ai_rank_key, ai_matches, ai_search_pending = schedule_ai_vacancy_ranking(
                     session["user_id"], pref_row, enriched, ai_search_model, q)
                 if ai_search_pending:
@@ -2280,7 +2858,7 @@ def dashboard():
                     ai_match_notice = ("Llama local comparó las vacantes con tus preferencias." if ai_search_model
                                        else "La IA comparó las vacantes con tus preferencias.")
                 else:
-                    ai_match_notice = "La IA no pudo completar esta comparación; se muestran los cargos y habilidades coincidentes con tu perfil."
+                    ai_match_notice = "Mostrando vacantes ordenadas según los cargos y habilidades de tu perfil."
             elif not has_search_profile:
                 ai_match_notice = "Cargá tu CV o completá tus preferencias para encontrar vacantes acordes a tu perfil."
             else:
@@ -2342,6 +2920,14 @@ def dashboard():
         recent_applications = con.execute("""SELECT a.id,a.status,a.applied_at,v.title,v.company
             FROM applications a JOIN vacancies v ON v.id=a.vacancy_id
             WHERE a.user_id=? ORDER BY a.id DESC LIMIT 5""", (session["user_id"],)).fetchall()
+        sector_options = sorted({
+            str(row[0]).strip() for row in con.execute(
+                "SELECT DISTINCT sector FROM vacancies WHERE sector IS NOT NULL AND trim(sector)!='' AND sector!='Bolsa en conjunto'"
+            ).fetchall()
+            if str(row[0]).strip()
+        } | {
+            s.strip() for s in ((pref["sectors"] if pref else "") or "").split(",") if s.strip()
+        })
         completion_items = [bool(has_resume), bool(pref and (pref["job_titles"] or "").strip()),
                             bool(pref and (pref["keywords"] or "").strip()), bool(pref and (pref["sectors"] or "").strip()),
                             bool(pref and (pref["location"] or "").strip()), bool(pref and (pref["modality"] or "").strip())]
@@ -2358,7 +2944,7 @@ def dashboard():
                            modality=modality, sort_by=sort_by, recency=recency, city=city,
                            ai_match=ai_match, ai_search_available=ai_search_available, ai_match_notice=ai_match_notice,
                            ai_rank_key=ai_rank_key, ai_search_pending=ai_search_pending,
-                           city_options=city_options, last_refresh=last_refresh,
+                           city_options=city_options, sector_options=sector_options, last_refresh=last_refresh,
                            refresh_summary=refresh_summary, refresh_running=refresh_running,
                            latest_new_vacancies=latest_new_vacancies,
                            refresh_progress=progress_snapshot, recent_applications=recent_applications,
@@ -3009,8 +3595,24 @@ def refresh_due(last_refresh):
     except ValueError:
         return True
 
+def has_active_search_preferences(user_id=None):
+    """Return True only when the target user (or any user if None) has job_titles or keywords configured."""
+    with db() as con:
+        if user_id is not None:
+            row = con.execute(
+                "SELECT job_titles, keywords FROM user_preferences WHERE user_id=?",
+                (user_id,),
+            ).fetchone()
+            return bool(row and ((row["job_titles"] or "").strip() or (row["keywords"] or "").strip()))
+        row = con.execute(
+            "SELECT 1 FROM user_preferences WHERE trim(coalesce(job_titles,''))!='' OR trim(coalesce(keywords,''))!='' LIMIT 1"
+        ).fetchone()
+        return bool(row)
+
 def start_background_refresh(priority_user_id=None):
     global refresh_progress, listing_validation_required
+    if not has_active_search_preferences(priority_user_id):
+        return False
     if not refresh_lock.acquire(blocking=False):
         return False
     refresh_progress = {"done": 0, "total": 0, "percent": 0, "message": "Preparando la búsqueda"}
@@ -3055,9 +3657,12 @@ def start_refresh_scheduler():
 @app.route("/refresh", methods=["POST"])
 @login_required
 def refresh_sources():
+    if not has_active_search_preferences(session.get("user_id")):
+        flash("Primero subí tu CV o configurá al menos un cargo o habilidad en Preferencias para buscar vacantes.")
+        return redirect(url_for("dashboard", view="aggregate") if request.form.get("view") == "aggregate" else url_for("dashboard"))
     started = start_background_refresh(session.get("user_id"))
     if started:
-        flash("La búsqueda manual comenzó. Podés seguir el avance en la barra de progreso.")
+        flash("La búsqueda manual comenzó. Podés seguir el avance en el botón Actualizar.")
     else:
         flash("La búsqueda ya está en curso.")
     return redirect(url_for("dashboard", view="aggregate") if request.form.get("view") == "aggregate" else url_for("dashboard"))
@@ -3067,7 +3672,7 @@ def refresh_sources():
 def refresh_auto():
     last_refresh, _ = get_refresh_state()
     started = False
-    if refresh_due(last_refresh) or user_refresh_due(session.get("user_id")):
+    if has_active_search_preferences(session.get("user_id")) and (refresh_due(last_refresh) or user_refresh_due(session.get("user_id"))):
         started = start_background_refresh(session.get("user_id"))
     return jsonify({"started": started, "running": refresh_lock.locked(), "last_refresh": last_refresh})
 
@@ -3143,6 +3748,42 @@ def approve_source_candidate(cid):
                 con.execute("UPDATE source_candidates SET status='Agregado para verificación' WHERE id=?",(cid,))
     flash("Ese portal ya existe en Fuentes de empleo; lo marqué como duplicado." if was_duplicate else "Fuente agregada como pendiente de verificación.")
     return redirect(url_for("sources", discover="1"))
+
+PARAGUAY_DEFAULT_PORTALS = [
+    ("Bolsa de Trabajo Paraguay", "General", "Bolsa de empleo", "https://www.bolsadetrabajo.com.py/", "Portal público", "Diaria", "Activo", "Bolsa de empleo nacional de Paraguay"),
+    ("EmpleaPy (MTESS)", "General", "Bolsa de empleo", "https://emplea.mtess.gov.py/", "Portal público", "Diaria", "Activo", "Portal oficial del Ministerio de Trabajo, Empleo y Seguridad Social"),
+    ("BuscoJobs Paraguay", "General", "Bolsa de empleo", "https://www.buscojobs.com.py/", "Portal público", "Diaria", "Activo", "Bolsa de empleo con vacantes en todo Paraguay"),
+    ("Computrabajo Paraguay", "General", "Bolsa de empleo", "https://py.computrabajo.com/", "Portal público", "Diaria", "Activo", "Portal de vacantes laborales en Paraguay"),
+    ("Pivot Paraguay", "General", "Bolsa de empleo", "https://www.pivot.com.py/", "Portal público", "Diaria", "Activo", "Portal paraguayo de oportunidades laborales"),
+    ("Indeed Paraguay", "General", "Agregador", "https://py.indeed.com/", "Portal público", "Diaria", "Activo", "Agregador de empleos en Paraguay"),
+    ("LinkedIn Jobs - Paraguay", "General", "Agregador", "https://py.linkedin.com/jobs/search/?location=Paraguay", "Consulta pública / revisión", "Diaria", "Activo", "Búsqueda dinámica en LinkedIn para Paraguay"),
+    ("ManpowerGroup Paraguay", "General", "Consultora", "https://www.manpowergroup.com.py/", "Portal público", "Diaria", "Activo", "Consultora de talento y búsquedas en Paraguay"),
+    ("Jobs Paraguay", "General", "Consultora", "https://www.jobs.com.py/", "Portal público", "Diaria", "Activo", "Consultora de RRHH y selección en Paraguay"),
+    ("Opcionempleo Paraguay", "General", "Agregador", "https://www.opcionempleo.com.py/", "Portal público", "Diaria", "Activo", "Buscador de empleos en Paraguay"),
+    ("Jooble Paraguay", "General", "Agregador", "https://py.jooble.org/", "Portal público", "Diaria", "Activo", "Agregador de vacantes en Paraguay"),
+]
+
+@app.route("/sources/add-paraguay", methods=["POST"])
+@login_required
+def add_paraguay_sources():
+    added = 0
+    skipped = 0
+    with db() as con:
+        for row in PARAGUAY_DEFAULT_PORTALS:
+            if find_duplicate_source(con, row[0], row[3]):
+                skipped += 1
+            else:
+                con.execute(
+                    "INSERT INTO sources(name,sector,source_type,url,method,frequency,status,notes) VALUES(?,?,?,?,?,?,?,?)",
+                    row,
+                )
+                added += 1
+    if added:
+        start_background_refresh(session.get("user_id"))
+        flash(f"Se agregaron {added} portales de Paraguay automáticamente ({skipped} ya estaban en tu base).")
+    else:
+        flash(f"Tu base ya incluye los {skipped} portales principales de Paraguay.")
+    return redirect(url_for("sources"))
 
 @app.route("/sources", methods=["GET", "POST"])
 @login_required
@@ -3261,6 +3902,540 @@ def about():
     return render_template("about.html")
 
 
+# ============================================================================
+# JSON API for the Next.js shadcn/ui Frontend (http://127.0.0.1:3000)
+# ============================================================================
+def _api_auth_error():
+    if not session.get("user_id") or session.get("boot_id") != SERVER_BOOT_ID:
+        session.clear()
+        return jsonify({"ok": False, "error": "Sesión no iniciada", "authenticated": False}), 401
+    return None
+
+@app.route("/api/me")
+def api_me():
+    if not session.get("user_id") or session.get("boot_id") != SERVER_BOOT_ID:
+        session.clear()
+        return jsonify({"authenticated": False, "user": None, "boot_id": SERVER_BOOT_ID})
+    ollama_model = local_ollama_model()
+    return jsonify({
+        "authenticated": True,
+        "boot_id": SERVER_BOOT_ID,
+        "user": {"id": session["user_id"], "username": session.get("username", "Usuario")},
+        "ai_available": bool(ollama_model or os.environ.get("OPENAI_API_KEY", "").strip()),
+        "ai_provider": f"Llama local ({ollama_model})" if ollama_model else ("OpenAI" if os.environ.get("OPENAI_API_KEY", "").strip() else "Local"),
+    })
+
+@app.route("/api/profiles", methods=["GET"])
+def api_profiles():
+    if request.args.get("fresh") == "1":
+        session.clear()
+    with db() as con:
+        users = [dict(r) for r in con.execute("SELECT id, username FROM users ORDER BY lower(username), id").fetchall()]
+    return jsonify({"ok": True, "users": users, "boot_id": SERVER_BOOT_ID})
+
+@app.route("/api/login", methods=["POST"])
+def api_login():
+    data = request.get_json(silent=True) or request.form
+    try:
+        profile_id = int(data.get("profile_id", 0))
+    except (TypeError, ValueError):
+        profile_id = 0
+    with db() as con:
+        user = con.execute("SELECT id, username FROM users WHERE id=?", (profile_id,)).fetchone()
+    if not user:
+        return jsonify({"ok": False, "error": "Perfil no encontrado."}), 404
+    session.clear()
+    session["user_id"] = user["id"]
+    session["username"] = user["username"]
+    session["boot_id"] = SERVER_BOOT_ID
+    return jsonify({"ok": True, "user": {"id": user["id"], "username": user["username"]}})
+
+@app.route("/api/register", methods=["POST"])
+def api_register():
+    data = request.get_json(silent=True) or request.form
+    username = re.sub(r"\s+", " ", str(data.get("username", ""))).strip()
+    if len(username) < 2 or len(username) > 40:
+        return jsonify({"ok": False, "error": "Ingresá un nombre de entre 2 y 40 caracteres."}), 400
+    try:
+        with db() as con:
+            if con.execute("SELECT id FROM users WHERE lower(username)=lower(?)", (username,)).fetchone():
+                return jsonify({"ok": False, "error": "Ya existe un perfil con ese nombre."}), 409
+            email = f"local-{uuid.uuid4().hex}@jobfinder.invalid"
+            salt, digest = hash_password(secrets.token_urlsafe(48))
+            cur = con.execute("INSERT INTO users(username,email,password_salt,password_hash) VALUES(?,?,?,?)", (username, email, salt, digest))
+            con.execute("INSERT INTO user_preferences(user_id,job_titles,keywords,sectors,location,modality,remote_allowed) VALUES(?,?,?,?,?,?,?)",
+                        (cur.lastrowid, "", "", "", "Paraguay", "", 0))
+            uid = cur.lastrowid
+        session.clear()
+        session["user_id"] = uid
+        session["username"] = username
+        session["boot_id"] = SERVER_BOOT_ID
+        return jsonify({"ok": True, "user": {"id": uid, "username": username}})
+    except sqlite3.IntegrityError:
+        return jsonify({"ok": False, "error": "No se pudo crear ese perfil."}), 409
+
+@app.route("/api/logout", methods=["POST"])
+def api_logout():
+    session.clear()
+    return jsonify({"ok": True})
+
+@app.route("/api/profiles/delete", methods=["POST"])
+def api_delete_profile():
+    data = request.get_json(silent=True) or request.form
+    try:
+        profile_id = int(data.get("profile_id", 0))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "ID inválido."}), 400
+    stored_name = None
+    with db() as con:
+        user = con.execute("SELECT id, username FROM users WHERE id=?", (profile_id,)).fetchone()
+        if not user:
+            return jsonify({"ok": False, "error": "Perfil no encontrado."}), 404
+        cv = con.execute("SELECT stored_name FROM user_cvs WHERE user_id=?", (profile_id,)).fetchone()
+        stored_name = cv["stored_name"] if cv else None
+        con.execute("DELETE FROM applications WHERE user_id=?", (profile_id,))
+        con.execute("DELETE FROM users WHERE id=?", (profile_id,))
+        con.execute("DELETE FROM app_state WHERE key IN (?,?)",
+                    (f"last_profile_refresh:{profile_id}", f"linkedin_role_cursor:{profile_id}"))
+    if stored_name:
+        cv_path = PRIVATE_UPLOAD_DIR / Path(stored_name).name
+        if cv_path.is_file():
+            cv_path.unlink()
+    if session.get("user_id") == profile_id:
+        session.clear()
+    return jsonify({"ok": True, "deleted": user["username"]})
+
+@app.route("/api/dashboard", methods=["GET"])
+def api_dashboard():
+    err = _api_auth_error()
+    if err:
+        return err
+    uid = session["user_id"]
+    q = request.args.get("q", "").strip()
+    view_mode = "aggregate" if request.args.get("view") == "aggregate" else "individual"
+    sector = request.args.get("sector", "").strip()
+    modality = request.args.get("modality", "").strip()
+    city = request.args.get("city", "").strip()
+    sort_by = request.args.get("sort", "match")
+    recency = request.args.get("recency", "28days")
+    today = date.today()
+
+    last_refresh, refresh_summary = get_refresh_state()
+    latest_new = get_latest_individual_new_count()
+    ollama_model = local_ollama_model()
+    ai_available = bool(ollama_model or os.environ.get("OPENAI_API_KEY", "").strip())
+
+    with db() as con:
+        pref = sync_cv_search_profile(con, uid)
+        has_search_profile = bool(pref and any((pref[f] or "").strip() for f in ("job_titles", "keywords")))
+        preferred_modalities = normalize_modalities(pref["modality"] if pref else "")
+        latest_ats = con.execute("SELECT id, original_name, score, scanned_at FROM cv_ats_history WHERE user_id=? ORDER BY id DESC LIMIT 1", (uid,)).fetchone()
+        has_cv = bool(con.execute("SELECT 1 FROM user_cvs WHERE user_id=?", (uid,)).fetchone())
+
+        if has_search_profile and (refresh_due(last_refresh) or user_refresh_due(uid)):
+            start_background_refresh(uid)
+
+        sql = """SELECT v.*, s.name AS source_name,
+                 (SELECT a.status FROM applications a WHERE a.vacancy_id=v.id AND a.user_id=? ORDER BY a.id DESC LIMIT 1) AS personal_status
+                 FROM vacancies v LEFT JOIN sources s ON s.id=v.source_id
+                 WHERE v.source_id IS NOT NULL"""
+        args = [uid]
+        if sector:
+            sql += " AND v.sector=?"
+            args.append(sector)
+        sql += " ORDER BY CASE WHEN v.published_date IS NOT NULL AND v.published_date != '' THEN 0 ELSE 1 END, v.published_date DESC, v.discovered_at DESC, v.id DESC"
+        all_rows = [dict(r) for r in con.execute(sql, args).fetchall()]
+        all_rows = [v for v in all_rows if is_paraguay_vacancy(v["title"], v["source_url"] or v["application_url"], v["description"], v["location"])]
+
+        city_options = sorted({
+            str(r["location"]).split(",")[0].strip() for r in all_rows
+            if r.get("location") and str(r["location"]).split(",")[0].strip().casefold() not in ("paraguay", "paraguay (confirmar ubicación)", "varias localidades")
+        })
+        sector_options = sorted({
+            str(r["sector"]).strip() for r in all_rows
+            if r.get("sector") and str(r["sector"]).strip() != "Bolsa en conjunto"
+        } | {s.strip() for s in ((pref["sectors"] if pref else "") or "").split(",") if s.strip()})
+
+        if view_mode == "aggregate":
+            vacancies = [v for v in all_rows if (v["status"] or "Nueva") not in ("Cerrada", "Vencida") and is_aggregate_listing(v["title"], v["source_url"] or v["application_url"])]
+        else:
+            vacancies = [v for v in all_rows if (v["status"] or "Nueva") not in ("Cerrada", "Vencida", "No verificada") and is_individual_vacancy(v["title"], v["source_url"] or v["application_url"]) and v["personal_status"] in (None, "Para postular")]
+
+        has_explicit = bool(q or sector or city or modality)
+        if not has_search_profile and not has_explicit:
+            vacancies = []
+
+        if q:
+            tokens = [fold_text(p) for p in q.split() if p]
+            vacancies = [v for v in vacancies if all(tok in fold_text(" ".join(str(v.get(k) or "") for k in ("title", "company", "description", "sector", "location"))) for tok in tokens)]
+        if city:
+            c_norm = fold_text(city)
+            vacancies = [v for v in vacancies if c_norm in fold_text(v.get("location") or "")]
+        if modality:
+            m_norm = fold_text(modality)
+            stem = "remot" if m_norm.startswith("remot") else ("hibrid" if m_norm.startswith("hibrid") else m_norm)
+            vacancies = [v for v in vacancies if stem in fold_text(f"{v.get('modality') or ''} {v.get('title') or ''}")]
+
+        recency_days = {"7days": 7, "14days": 14, "28days": 28}.get(recency, 28)
+        cutoff = today - timedelta(days=recency_days - 1)
+        if view_mode == "individual":
+            def _recent(v):
+                pub = parse_public_date(v.get("published_date"))
+                if pub:
+                    return cutoff <= pub <= today
+                disc = parse_public_date(str(v.get("discovered_at") or "")[:10])
+                if disc:
+                    return cutoff <= disc <= today
+                return True
+            vacancies = [v for v in vacancies if _recent(v)]
+
+        profile_terms = []
+        if pref:
+            for field in ("job_titles", "keywords"):
+                profile_terms.extend([x.strip().lower() for x in (pref[field] or "").split(",") if x.strip()])
+        requested_roles = [r.strip() for r in ((pref["job_titles"] if pref else "") or "").split(",") if r.strip()]
+
+        enriched = []
+        for v in vacancies:
+            haystack = fold_text(" ".join(str(v.get(k) or "") for k in ("title", "description", "sector", "company")))
+            hits = [t for t in set(profile_terms) if _term_in_text(t, haystack)]
+            kw_score = round(100 * len(hits) / max(1, len(set(profile_terms)))) if profile_terms else 0
+            role_score = max((role_title_match_score(role, fold_text(v.get("title") or "")) for role in requested_roles), default=0)
+            score = min(100, round(role_score * 0.75 + kw_score * 0.25) if role_score else kw_score)
+            v["profile_score"] = score
+            v["matched_terms"] = hits[:6]
+            enriched.append(v)
+
+        if sort_by == "recent":
+            enriched.sort(key=lambda x: (x.get("published_date") or "", x.get("discovered_at") or ""), reverse=True)
+        else:
+            enriched.sort(key=lambda x: (x.get("profile_score", 0), x.get("published_date") or ""), reverse=True)
+
+        active_apps = con.execute("SELECT COUNT(*) FROM applications WHERE user_id=? AND status NOT IN ('Para postular','No me interesa','Cerrada','Vencida','Rechazado','Cancelado')", (uid,)).fetchone()[0]
+        in_review = con.execute("SELECT COUNT(*) FROM applications WHERE user_id=? AND status IN ('Postulado','Prueba técnica','Preparando postulación')", (uid,)).fetchone()[0]
+        interviews = con.execute("SELECT COUNT(*) FROM applications WHERE user_id=? AND status IN ('Entrevista','Seleccionado')", (uid,)).fetchone()[0]
+        recent_apps = [dict(r) for r in con.execute("SELECT a.id, a.status, a.applied_at, v.title, v.company FROM applications a JOIN vacancies v ON v.id=a.vacancy_id WHERE a.user_id=? ORDER BY a.id DESC LIMIT 5", (uid,)).fetchall()]
+        sources_count = con.execute("SELECT COUNT(*) FROM sources").fetchone()[0]
+
+    return jsonify({
+        "ok": True,
+        "has_cv": has_cv,
+        "has_search_profile": has_search_profile,
+        "latest_ats": dict(latest_ats) if latest_ats else None,
+        "stats": {
+            "active_applications": active_apps,
+            "in_review": in_review,
+            "interviews": interviews,
+            "vacancies_found": len(enriched),
+            "sources_count": sources_count,
+        },
+        "vacancies": enriched[:60],
+        "recent_applications": recent_apps,
+        "city_options": city_options,
+        "sector_options": sector_options,
+        "preferences": dict(pref) if pref else {},
+        "selected_modalities": preferred_modalities,
+        "refresh": {
+            "running": refresh_lock.locked(),
+            "last_refresh": last_refresh,
+            "summary": refresh_summary,
+            "new_count": latest_new,
+            "progress": dict(refresh_progress),
+        },
+        "ai": {
+            "available": ai_available,
+            "provider": f"Llama local ({ollama_model})" if ollama_model else ("OpenAI" if os.environ.get("OPENAI_API_KEY", "").strip() else "Local"),
+        },
+    })
+
+@app.route("/api/cv", methods=["GET"])
+def api_cv_get():
+    err = _api_auth_error()
+    if err:
+        return err
+    uid = session["user_id"]
+    scan_id = request.args.get("scan", type=int)
+    with db() as con:
+        cv = con.execute("SELECT original_name, stored_name, skills, uploaded_at, extracted_text FROM user_cvs WHERE user_id=?", (uid,)).fetchone()
+        history = [dict(r) for r in con.execute("SELECT id, original_name, score, scanned_at FROM cv_ats_history WHERE user_id=? ORDER BY id DESC LIMIT 20", (uid,)).fetchall()]
+        selected = None
+        if scan_id:
+            selected = con.execute("SELECT id, report_json, original_name, scanned_at FROM cv_ats_history WHERE user_id=? AND id=?", (uid, scan_id)).fetchone()
+        elif history:
+            selected = con.execute("SELECT id, report_json, original_name, scanned_at FROM cv_ats_history WHERE user_id=? AND id=?", (uid, history[0]["id"])).fetchone()
+    cv_profile = build_cv_profile(cv["extracted_text"]) if cv else None
+    cv_display_text = split_cv_layout_columns(cv["extracted_text"])[:6000] if cv else ""
+    ats_report = json.loads(selected["report_json"]) if selected else None
+    ollama_model = local_ollama_model()
+    return jsonify({
+        "ok": True,
+        "cv": {"original_name": cv["original_name"], "uploaded_at": cv["uploaded_at"], "display_text": cv_display_text} if cv else None,
+        "profile": cv_profile,
+        "ats_report": ats_report,
+        "ats_source_name": selected["original_name"] if selected else (cv["original_name"] if cv else None),
+        "history": history,
+        "ai_available": bool(ollama_model or os.environ.get("OPENAI_API_KEY", "").strip()),
+        "ai_provider": f"Llama local ({ollama_model})" if ollama_model else ("OpenAI" if os.environ.get("OPENAI_API_KEY", "").strip() else "Local"),
+    })
+
+@app.route("/api/cv/upload", methods=["POST"])
+def api_cv_upload():
+    err = _api_auth_error()
+    if err:
+        return err
+    uid = session["user_id"]
+    upload = request.files.get("cv_file")
+    if not upload or not upload.filename:
+        return jsonify({"ok": False, "error": "Seleccioná un archivo PDF, DOCX o TXT."}), 400
+    original = secure_filename(upload.filename)
+    ext = Path(original).suffix.lower()
+    if ext not in CV_ALLOWED_EXTENSIONS:
+        return jsonify({"ok": False, "error": "Formato no admitido. Subí PDF, DOCX o TXT."}), 400
+    stored = f"{uid}_{uuid.uuid4().hex}{ext}"
+    destination = PRIVATE_UPLOAD_DIR / stored
+    upload.save(destination)
+    try:
+        extracted = extract_cv_text(destination, ext)
+        if len(extracted.strip()) < 30:
+            raise ValueError("No se pudo extraer texto legible. Si tu PDF es escaneado como imagen, usá un PDF con texto seleccionable.")
+        skills = detect_cv_skills(extracted)
+        profile = build_cv_profile(extracted, skills)
+        profile, ai_notice = enhance_cv_profile_with_ai(extracted, profile)
+        # Clean dates from AI/parser output before saving
+        clean_roles = clean_profile_list(", ".join(profile.get("roles") or []))
+        clean_keywords = clean_profile_list(", ".join(profile.get("keywords") or []))
+        clean_sectors = clean_profile_list(", ".join(profile.get("sectors") or []))
+        ats_report = analyze_cv_ats(extracted)
+        with db() as con:
+            previous = con.execute("SELECT stored_name FROM user_cvs WHERE user_id=?", (uid,)).fetchone()
+            con.execute("""INSERT INTO user_cvs(user_id,original_name,stored_name,extracted_text,skills,uploaded_at)
+                VALUES(?,?,?,?,?,CURRENT_TIMESTAMP)
+                ON CONFLICT(user_id) DO UPDATE SET original_name=excluded.original_name,
+                stored_name=excluded.stored_name, extracted_text=excluded.extracted_text,
+                skills=excluded.skills, uploaded_at=CURRENT_TIMESTAMP""",
+                (uid, original, stored, extracted, clean_keywords))
+            con.execute("""INSERT INTO user_preferences(user_id,job_titles,keywords,sectors,location,modality,remote_allowed,cv_profile_hash)
+                VALUES(?,?,?,?,?,?,?,?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    job_titles=excluded.job_titles, keywords=excluded.keywords,
+                    sectors=excluded.sectors, cv_profile_hash=excluded.cv_profile_hash""",
+                (uid, clean_roles, clean_keywords, clean_sectors, "Paraguay", "", 0, cv_text_fingerprint(extracted)))
+            cur = con.execute("INSERT INTO cv_ats_history(user_id,original_name,score,report_json) VALUES(?,?,?,?)",
+                              (uid, original, ats_report["score"], json.dumps(ats_report, ensure_ascii=False)))
+            scan_id = cur.lastrowid
+        if previous:
+            old = PRIVATE_UPLOAD_DIR / previous["stored_name"]
+            if old.exists() and old.name != stored:
+                old.unlink()
+        _clear_user_ai_rank_cache(uid)
+        start_background_refresh(uid)
+        return jsonify({
+            "ok": True,
+            "scan_id": scan_id,
+            "score": ats_report["score"],
+            "passed_count": sum(1 for c in ats_report["checks"] if c["passed"]),
+            "total_checks": len(ats_report["checks"]),
+            "roles_count": len([x for x in clean_roles.split(",") if x.strip()]),
+            "skills_count": len([x for x in clean_keywords.split(",") if x.strip()]),
+            "ai_notice": ai_notice,
+            "ats_report": ats_report,
+        })
+    except Exception as exc:
+        if destination.exists():
+            destination.unlink()
+        return jsonify({"ok": False, "error": f"No se pudo analizar el CV: {exc}"}), 422
+
+@app.route("/api/cv/ats", methods=["POST"])
+def api_cv_ats():
+    err = _api_auth_error()
+    if err:
+        return err
+    uid = session["user_id"]
+    with db() as con:
+        cv = con.execute("SELECT original_name, stored_name, extracted_text FROM user_cvs WHERE user_id=?", (uid,)).fetchone()
+    if not cv:
+        return jsonify({"ok": False, "error": "Primero subí tu CV."}), 400
+    path = PRIVATE_UPLOAD_DIR / cv["stored_name"]
+    extracted = extract_cv_text(path, path.suffix.lower()) if path.exists() else cv["extracted_text"]
+    report = analyze_cv_ats(extracted)
+    with db() as con:
+        cur = con.execute("INSERT INTO cv_ats_history(user_id,original_name,score,report_json) VALUES(?,?,?,?)",
+                          (uid, cv["original_name"], report["score"], json.dumps(report, ensure_ascii=False)))
+        scan_id = cur.lastrowid
+    return jsonify({"ok": True, "scan_id": scan_id, "score": report["score"], "ats_report": report})
+
+@app.route("/api/cv/delete", methods=["POST"])
+def api_cv_delete():
+    err = _api_auth_error()
+    if err:
+        return err
+    uid = session["user_id"]
+    with db() as con:
+        cv = con.execute("SELECT stored_name FROM user_cvs WHERE user_id=?", (uid,)).fetchone()
+        con.execute("DELETE FROM user_cvs WHERE user_id=?", (uid,))
+        con.execute("UPDATE user_preferences SET job_titles='',keywords='',sectors='',cv_profile_hash=NULL WHERE user_id=?", (uid,))
+    if cv:
+        f = PRIVATE_UPLOAD_DIR / cv["stored_name"]
+        if f.exists():
+            f.unlink()
+    return jsonify({"ok": True})
+
+@app.route("/api/preferences", methods=["GET", "POST"])
+def api_preferences():
+    err = _api_auth_error()
+    if err:
+        return err
+    uid = session["user_id"]
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        job_titles = clean_profile_list(data.get("job_titles", ""))
+        keywords = clean_profile_list(data.get("keywords", ""))
+        sectors = clean_profile_list(data.get("sectors", ""))
+        location = str(data.get("location", "Paraguay") or "").strip()
+        mods = data.get("modalities", [])
+        modality = ", ".join(normalize_modalities(mods))
+        remote_allowed = 1 if data.get("remote_allowed") else 0
+        with db() as con:
+            cv = con.execute("SELECT extracted_text FROM user_cvs WHERE user_id=?", (uid,)).fetchone()
+            profile_hash = cv_text_fingerprint(cv["extracted_text"]) if cv else None
+            con.execute("""INSERT INTO user_preferences(user_id,job_titles,keywords,sectors,location,modality,remote_allowed,cv_profile_hash)
+                VALUES(?,?,?,?,?,?,?,?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    job_titles=excluded.job_titles, keywords=excluded.keywords,
+                    sectors=excluded.sectors, location=excluded.location,
+                    modality=excluded.modality, remote_allowed=excluded.remote_allowed,
+                    cv_profile_hash=excluded.cv_profile_hash""",
+                (uid, job_titles, keywords, sectors, location, modality, remote_allowed, profile_hash))
+        _clear_user_ai_rank_cache(uid)
+        start_background_refresh(uid)
+        return jsonify({"ok": True, "message": "Preferencias guardadas y aplicadas."})
+    with db() as con:
+        pref = sync_cv_search_profile(con, uid)
+    return jsonify({
+        "ok": True,
+        "preferences": dict(pref) if pref else {},
+        "selected_modalities": normalize_modalities(pref["modality"] if pref else ""),
+    })
+
+@app.route("/api/applications", methods=["GET"])
+def api_applications():
+    err = _api_auth_error()
+    if err:
+        return err
+    uid = session["user_id"]
+    with db() as con:
+        rows = [dict(r) for r in con.execute("""SELECT a.*, v.title, v.company, v.application_method, v.email,
+            v.application_url, v.source_url FROM applications a JOIN vacancies v ON v.id=a.vacancy_id
+            WHERE a.user_id=? ORDER BY a.applied_at DESC""", (uid,)).fetchall()]
+    return jsonify({"ok": True, "applications": rows, "statuses": list(APPLICATION_STATUSES)})
+
+@app.route("/api/applications/<int:aid>/status", methods=["POST"])
+def api_application_status(aid):
+    err = _api_auth_error()
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    st = data.get("status", "Postulado")
+    with db() as con:
+        con.execute("UPDATE applications SET status=? WHERE id=? AND user_id=?", (st, aid, session["user_id"]))
+    return jsonify({"ok": True})
+
+@app.route("/api/vacancies/<int:vid>/apply", methods=["POST"])
+def api_vacancy_apply(vid):
+    err = _api_auth_error()
+    if err:
+        return err
+    uid = session["user_id"]
+    with db() as con:
+        v = con.execute("SELECT * FROM vacancies WHERE id=?", (vid,)).fetchone()
+        if not v:
+            return jsonify({"ok": False, "error": "Vacante no encontrada."}), 404
+        con.execute("INSERT INTO applications(user_id,vacancy_id,status,notes) VALUES(?,?,?,?)",
+                    (uid, vid, "Postulado", "Postulación registrada desde dashboard"))
+    return jsonify({"ok": True, "url": v["application_url"] or v["source_url"] or ""})
+
+@app.route("/api/vacancies/<int:vid>/status", methods=["POST"])
+def api_vacancy_status(vid):
+    err = _api_auth_error()
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    st = data.get("status", "Para postular")
+    uid = session["user_id"]
+    with db() as con:
+        existing = con.execute("SELECT id FROM applications WHERE user_id=? AND vacancy_id=? ORDER BY id DESC LIMIT 1", (uid, vid)).fetchone()
+        if existing:
+            con.execute("UPDATE applications SET status=? WHERE id=?", (st, existing["id"]))
+        else:
+            con.execute("INSERT INTO applications(user_id,vacancy_id,status,notes) VALUES(?,?,?,?)", (uid, vid, st, "Estado actualizado desde dashboard"))
+    return jsonify({"ok": True})
+
+@app.route("/api/sources", methods=["GET", "POST"])
+def api_sources():
+    err = _api_auth_error()
+    if err:
+        return err
+    if request.method == "POST":
+        d = request.get_json(silent=True) or {}
+        name = str(d.get("name", "")).strip()
+        url_val = str(d.get("url", "")).strip()
+        if not name:
+            return jsonify({"ok": False, "error": "Ingresá el nombre del portal."}), 400
+        with db() as con:
+            if find_duplicate_source(con, name, url_val):
+                return jsonify({"ok": False, "error": "Ese portal ya existe en tu base."}), 409
+            con.execute("INSERT INTO sources(name,sector,source_type,url,method,frequency,status,notes) VALUES(?,?,?,?,?,?,?,?)",
+                        (name, d.get("sector") or "General", d.get("source_type") or "Portal corporativo",
+                         url_val, d.get("method") or "Portal público", d.get("frequency") or "Diaria",
+                         d.get("status") or "Activo", d.get("notes") or ""))
+        return jsonify({"ok": True})
+    with db() as con:
+        rows = [dict(r) for r in con.execute("SELECT * FROM sources ORDER BY name").fetchall()]
+    return jsonify({"ok": True, "sources": rows})
+
+@app.route("/api/sources/add-paraguay", methods=["POST"])
+def api_add_paraguay_sources():
+    err = _api_auth_error()
+    if err:
+        return err
+    added, skipped = 0, 0
+    with db() as con:
+        for row in PARAGUAY_DEFAULT_PORTALS:
+            if find_duplicate_source(con, row[0], row[3]):
+                skipped += 1
+            else:
+                con.execute("INSERT INTO sources(name,sector,source_type,url,method,frequency,status,notes) VALUES(?,?,?,?,?,?,?,?)", row)
+                added += 1
+    if added and has_active_search_preferences(session.get("user_id")):
+        start_background_refresh(session.get("user_id"))
+    return jsonify({"ok": True, "added": added, "skipped": skipped})
+
+@app.route("/api/refresh", methods=["POST"])
+def api_refresh():
+    err = _api_auth_error()
+    if err:
+        return err
+    uid = session.get("user_id")
+    if not has_active_search_preferences(uid):
+        return jsonify({"ok": False, "error": "Primero subí tu CV o configurá al menos un cargo o habilidad en Preferencias."}), 400
+    started = start_background_refresh(uid)
+    return jsonify({"ok": True, "started": started, "running": refresh_lock.locked()})
+
+@app.route("/api/refresh/status", methods=["GET"])
+def api_refresh_status():
+    err = _api_auth_error()
+    if err:
+        return err
+    last_refresh, summary = get_refresh_state()
+    return jsonify({
+        "running": refresh_lock.locked(),
+        "last_refresh": last_refresh,
+        "summary": summary,
+        "new_count": get_latest_individual_new_count(),
+        "progress": dict(refresh_progress),
+    })
+
+
 if __name__ == "__main__":
     ensure_local_ollama_service()
     init_db()
@@ -3269,11 +4444,12 @@ if __name__ == "__main__":
     if refresh_due(last_refresh):
         start_background_refresh()
     host = os.environ.get("HOST", "127.0.0.1")
-    port = int(os.environ.get("PORT", "5000"))
+    port = int(os.environ.get("PORT", "8501"))
+    frontend_port = os.environ.get("FRONTEND_PORT", "3000")
     if os.environ.get("JOBFINDER_OPEN_BROWSER") == "1":
         def open_browser():
-            time.sleep(1.5)
-            webbrowser.open(f"http://127.0.0.1:{port}/")
+            time.sleep(2.5)
+            webbrowser.open(f"http://127.0.0.1:{frontend_port}/login?fresh=1")
 
         Thread(target=open_browser, daemon=True).start()
     try:

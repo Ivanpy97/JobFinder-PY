@@ -1,7 +1,12 @@
-# Python
+# Python & Node
 __pycache__/
 *.py[cod]
+.pytest_cache/
 .venv/
+.node/
+frontend/node_modules/
+frontend/.next/
+_backup_ui_vieja/
 venv/
 .env/
 .env.*

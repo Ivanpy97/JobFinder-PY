@@ -3,27 +3,21 @@ setlocal
 chcp 65001 >nul
 cd /d "%~dp0"
 
-echo =====================================
-echo       JobFinder PY - Inicio local
-echo =====================================
+echo ==================================================
+echo   JobFinder PY - Inicio rapido (ventana unica)
+echo ==================================================
 echo.
 
 where python >nul 2>nul
 if errorlevel 1 (
   echo No se encontro Python en PATH.
-  echo Instala Python 3.10 o superior desde https://www.python.org/downloads/windows/
-  echo y marca "Add Python to PATH" durante la instalacion.
+  echo Instala Python 3.10 o superior y marca "Add Python to PATH".
   pause
   exit /b 1
 )
 
-set "HOST=127.0.0.1"
-set "PORT=8501"
-set "JOBFINDER_OPEN_BROWSER=1"
-set "JOBFINDER_MANAGE_OLLAMA=1"
-
 if not exist ".venv\Scripts\python.exe" (
-  echo Creando el entorno local de Python...
+  echo [1/4] Creando el entorno local de Python - solo la primera vez...
   python -m venv .venv
   if errorlevel 1 (
     echo No se pudo crear el entorno de Python.
@@ -33,42 +27,57 @@ if not exist ".venv\Scripts\python.exe" (
 )
 
 if not exist ".env" (
-  echo Creando la configuracion local inicial...
   copy /Y ".env.example" ".env" >nul
+)
+
+if not exist ".venv\.deps_ok" (
+  echo [2/4] Instalando dependencias de Python - solo la primera vez...
+  .venv\Scripts\python.exe -m pip install -q --disable-pip-version-check -r requirements.txt
   if errorlevel 1 (
-    echo No se pudo crear .env. Revisa que la carpeta permita escribir archivos.
+    echo No se pudieron instalar las dependencias de Python.
+    pause
+    exit /b 1
+  )
+  echo ok > ".venv\.deps_ok"
+)
+
+if not exist ".node\node.exe" (
+  where node >nul 2>nul
+  if errorlevel 1 (
+    echo [3/4] Preparando Node.js portatil - solo la primera vez...
+    python setup_node.py
+    if errorlevel 1 (
+      pause
+      exit /b 1
+    )
+  )
+)
+
+if exist ".node\node.exe" (
+  set "PATH=%~dp0.node;%PATH%"
+)
+
+cd /d "%~dp0frontend"
+if not exist "node_modules" (
+  echo [4/4] Instalando dependencias del frontend shadcn/ui - solo la primera vez...
+  call npm.cmd install --no-audit --no-fund
+  if errorlevel 1 (
+    echo No se pudieron instalar las dependencias del frontend.
     pause
     exit /b 1
   )
 )
 
-echo.
-echo Comprobando la IA local (Ollama)...
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup_ollama.ps1"
-if errorlevel 1 (
-  echo.
-  echo JobFinder continuara sin IA si Ollama o el modelo no pudieron prepararse.
+if not exist ".next\BUILD_ID" (
+  echo Compilando frontend shadcn/ui - solo la primera vez...
+  call npm.cmd run build
+  if errorlevel 1 (
+    echo No se pudo compilar el frontend.
+    pause
+    exit /b 1
+  )
 )
 
-REM Compatibilidad con configuraciones creadas con versiones anteriores.
-if exist ia_config.bat call ia_config.bat
-if exist correo_config.bat call correo_config.bat
-if exist xampp_config.bat call xampp_config.bat
-
-echo Instalando o comprobando dependencias...
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-if errorlevel 1 (
-  echo.
-  echo No se pudieron instalar las dependencias. Revisa la conexion a Internet.
-  pause
-  exit /b 1
-)
-
-echo.
-echo Iniciando JobFinder PY en http://127.0.0.1:%PORT%/
-echo Deja esta ventana abierta mientras uses JobFinder.
-echo Para cerrar la aplicacion, presiona Ctrl+C.
-echo El navegador se abrira automaticamente.
-echo.
-.venv\Scripts\python.exe app.py
+cd /d "%~dp0"
+".venv\Scripts\python.exe" "%~dp0launch_app.py"
 pause
